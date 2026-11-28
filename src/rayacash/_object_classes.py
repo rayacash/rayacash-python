@@ -10,6 +10,7 @@ from rayacash._identity_verification import IdentityVerification
 from rayacash._identity_verification_files import IdentityVerificationFiles
 from rayacash._invoice import Invoice
 from rayacash._list_object import ListObject
+from rayacash._merchant import Merchant
 from rayacash._oauth import OAuthToken
 from rayacash._payment import Payment
 from rayacash._psp_balance import PspBalance, PspCustomerBalance
@@ -35,6 +36,9 @@ OBJECT_CLASSES: dict[str, type[RayaObject]] = {
     "identity.verification_files": IdentityVerificationFiles,
     "invoice": Invoice,
     "list": ListObject,
+    # Un merchant (cobrar a nombre de una empresa). El sub-objeto user.merchant no trae object: su
+    # clase sigue siendo User.Merchant.
+    "merchant": Merchant,
     "oauth_token": OAuthToken,
     "payment": Payment,
     "psp.balance": PspBalance,

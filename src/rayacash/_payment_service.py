@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 from rayacash._encoding import Amount, canonical_amount, path_id
+from rayacash._merchant_service import MerchantService
 from rayacash._payment import Payment
 from rayacash._request_options import RequestOptions
 
@@ -17,15 +18,24 @@ def _create_body(
     external_reference: str | None,
     return_url: str | None,
     metadata: Mapping[str, str] | None,
+    merchant: str | None,
 ) -> dict[str, Any]:
+    """El body en el orden de la API: ``merchant`` va último."""
     if metadata is not None and not isinstance(metadata, Mapping):
         raise TypeError('metadata tiene que ser un dict de str a str, como {"cliente_id": "8812"}.')
+    if merchant is not None and not isinstance(merchant, str):
+        # El error más común: pasar el Merchant (un dict) en vez de su id.
+        raise TypeError(
+            "merchant tiene que ser un str: el id de uno de tus merchants (mch_…), "
+            f"no {type(merchant).__name__}."
+        )
     return {
         "amount": canonical_amount(amount),
         "description": description,
         "external_reference": external_reference,
         "return_url": return_url,
         "metadata": metadata,
+        "merchant": merchant,
     }
 
 
@@ -34,10 +44,17 @@ def _refund_path(payment_id: str) -> str:
 
 
 class PaymentService:
-    """``client.payments``: cobrar por transferencia con un CVU exclusivo por pago."""
+    """``client.payments``: cobrar por transferencia con un CVU exclusivo por pago.
+
+    ``client.payments.merchants`` da de alta las empresas a cuyo nombre cobrás (tus merchants):
+    un pago con ``merchant`` sale con un CVU a nombre del descriptor de ese merchant.
+    """
+
+    merchants: MerchantService
 
     def __init__(self, requestor: APIRequestor) -> None:
         self._requestor = requestor
+        self.merchants = MerchantService(requestor)
 
     def create(
         self,
@@ -47,6 +64,7 @@ class PaymentService:
         external_reference: str | None = None,
         return_url: str | None = None,
         metadata: Mapping[str, str] | None = None,
+        merchant: str | None = None,
         idempotency_key: str | None = None,
         options: RequestOptions | None = None,
     ) -> Payment:
@@ -61,6 +79,11 @@ class PaymentService:
         :param external_reference: Tu identificador, como el número de pedido.
         :param return_url: A dónde vuelve quien paga desde ``checkout_url``.
         :param metadata: Hasta 20 pares clave-valor de texto.
+        :param merchant: El ``id`` (``mch_…``) de uno de tus merchants, para cobrar a su nombre:
+            el CVU del pago sale a nombre de su descriptor y la plata se acredita en tu cuenta.
+            Tiene que estar ``active`` (si no, ``ConflictError`` con
+            ``MERCHANT_STATUS_CONFLICT``); uno que no existe o no es tuyo da ``NotFoundError`` con
+            ``MERCHANT_NOT_FOUND`` y ``error.param == "merchant"``.
         :param idempotency_key: Recomendada: guardala con el pedido y reusala si reintentás.
             Si no la pasás, generamos una que protege los reintentos de esta llamada.
         """
@@ -69,7 +92,9 @@ class PaymentService:
             self._requestor.request(
                 "POST",
                 "/v1/payments",
-                body=_create_body(amount, description, external_reference, return_url, metadata),
+                body=_create_body(
+                    amount, description, external_reference, return_url, metadata, merchant
+                ),
                 idempotency_key=idempotency_key,
                 options=options,
                 expected=Payment,
@@ -84,6 +109,7 @@ class PaymentService:
         external_reference: str | None = None,
         return_url: str | None = None,
         metadata: Mapping[str, str] | None = None,
+        merchant: str | None = None,
         idempotency_key: str | None = None,
         options: RequestOptions | None = None,
     ) -> Payment:
@@ -93,7 +119,9 @@ class PaymentService:
             await self._requestor.request_async(
                 "POST",
                 "/v1/payments",
-                body=_create_body(amount, description, external_reference, return_url, metadata),
+                body=_create_body(
+                    amount, description, external_reference, return_url, metadata, merchant
+                ),
                 idempotency_key=idempotency_key,
                 options=options,
                 expected=Payment,

@@ -1,6 +1,6 @@
 # rayacash
 
-El SDK oficial de Python para la [API de Raya Cash](https://raya.cash/api). Te deja cobrar por transferencia con un CVU exclusivo por pago, mandar plata a cualquier CBU, CVU o alias, consultar tu saldo, conciliar tus depósitos y verificar los webhooks, con reintentos seguros e idempotencia incluidos. Y si construís una plataforma, cobrar a nombre de otras cuentas de Raya con tu comisión y enviarles dinero a tus vendedores ([Raya Connect](#raya-connect)). También, verificar la identidad de tus clientes con su DNI y una prueba de vida ([Identidad](#identidad)), darles cuentas con CVU a su nombre ([Raya PSP](#raya-psp)) y emitirles facturas electrónicas de ARCA ([Facturador](#facturador)).
+El SDK oficial de Python para la [API de Raya Cash](https://raya.cash/api). Te deja cobrar por transferencia con un CVU exclusivo por pago (también a nombre de las empresas que son tus clientes: [Merchants](#merchants)), mandar plata a cualquier CBU, CVU o alias, consultar tu saldo, conciliar tus depósitos y verificar los webhooks, con reintentos seguros e idempotencia incluidos. Y si construís una plataforma, cobrar a nombre de otras cuentas de Raya con tu comisión y enviarles dinero a tus vendedores ([Raya Connect](#raya-connect)). También, verificar la identidad de tus clientes con su DNI y una prueba de vida ([Identidad](#identidad)), darles cuentas con CVU a su nombre ([Raya PSP](#raya-psp)) y emitirles facturas electrónicas de ARCA ([Facturador](#facturador)).
 
 ```python
 import rayacash
@@ -11,7 +11,7 @@ payment = client.payments.create(amount=15000, description="Pedido #1042")
 print(payment.bank_transfer.cvu, payment.checkout_url)
 ```
 
-Versión 1.4.0. Requiere Python 3.9 o más nuevo. Los cambios de cada versión están en [CHANGELOG.md](CHANGELOG.md).
+Versión 1.5.0. Requiere Python 3.9 o más nuevo. Los cambios de cada versión están en [CHANGELOG.md](CHANGELOG.md).
 
 ## Contenido
 
@@ -24,6 +24,7 @@ Versión 1.4.0. Requiere Python 3.9 o más nuevo. Los cambios de cada versión e
 - [Idempotencia](#idempotencia)
 - [Reintentos y timeouts](#reintentos-y-timeouts)
 - [Paginación](#paginación)
+- [Merchants](#merchants)
 - [Raya Connect](#raya-connect)
 - [Identidad](#identidad)
 - [Raya PSP](#raya-psp)
@@ -42,13 +43,14 @@ Versión 1.4.0. Requiere Python 3.9 o más nuevo. Los cambios de cada versión e
 1. **Tu cuenta de Raya con la identidad verificada** (si no, `API_KEY_ACCOUNT_LOCKED`) y la API habilitada (si no, `API_NOT_ENABLED`: escribinos a soporte@raya.cash).
 2. **Tu clave secreta** (`raya_sk_live_…`), de [Developers › API Keys](https://raya.cash/dashboard/developers/api-keys). La vas a ver completa una sola vez: guardala en una variable de entorno de tu servidor.
 3. **Para cobrar:** tu negocio configurado en [Configuración › Negocio](https://raya.cash/dashboard/settings/business). Sin eso, crear un pago da `MERCHANT_NOT_CONFIGURED`.
-4. **Para los webhooks:** un destino en [Developers › Webhooks](https://raya.cash/dashboard/developers/webhooks) y su secreto (`whsec_…`).
-5. **Para cobrar a nombre de otras cuentas:** una app en [Developers › Integraciones › Apps](https://raya.cash/dashboard/developers/apps), con su `client_id` y su `client_secret` (`raya_cs_live_…`). Ver [Raya Connect](#raya-connect).
-6. **Para enviar payouts a tus vendedores:** el descriptor del comercio configurado en [Configuración › Negocio](https://raya.cash/dashboard/settings/business). Sin eso, crear un payout da `PAYOUT_ORIGIN_UNAVAILABLE`.
-7. **Para verificar identidades:** Identidad activada en tu cuenta (la pedís desde [Identidad](https://raya.cash/dashboard/identity), en el dashboard: nos contás para qué la vas a usar y revisamos tu solicitud; hasta que la aprobemos, crear una verificación da `IDENTITY_NOT_ACTIVATED`) y, para los resultados, un destino de webhooks con los eventos de «Identidad». Ver [Identidad](#identidad).
-8. **Para darles cuentas con CVU a tus clientes:** una cuenta de empresa con Raya PSP activado (lo pedís desde [Raya PSP](https://raya.cash/dashboard/psp/customers), en el dashboard; hasta que lo aprobemos, crear clientes da `PSP_NOT_ACTIVATED`). Ver [Raya PSP](#raya-psp).
-9. **Para emitir facturas electrónicas de ARCA:** el Facturador configurado en [Negocios › Facturador](https://raya.cash/dashboard/invoicing), con tu punto de venta y tu certificado de ARCA (si no aparece en el dashboard, tu cuenta todavía no lo tiene; hasta que esté listo para emitir, crear una factura da `FACTURADOR_NOT_READY`). Ver [Facturador](#facturador).
-10. **Para probar sin mover plata:** un sandbox, si en el menú de tu perfil del dashboard aparece «Crear sandbox» o «Sandboxes». Ver [Sandbox](#sandbox).
+4. **Para cobrar a nombre de las empresas que son tus clientes:** además, los merchants habilitados en tu cuenta (si todavía no los tiene, responden `API_NOT_ENABLED`: escribinos a soporte@raya.cash). Ver [Merchants](#merchants).
+5. **Para los webhooks:** un destino en [Developers › Webhooks](https://raya.cash/dashboard/developers/webhooks) y su secreto (`whsec_…`).
+6. **Para cobrar a nombre de otras cuentas:** una app en [Developers › Integraciones › Apps](https://raya.cash/dashboard/developers/apps), con su `client_id` y su `client_secret` (`raya_cs_live_…`). Ver [Raya Connect](#raya-connect).
+7. **Para enviar payouts a tus vendedores:** el descriptor del comercio configurado en [Configuración › Negocio](https://raya.cash/dashboard/settings/business). Sin eso, crear un payout da `PAYOUT_ORIGIN_UNAVAILABLE`.
+8. **Para verificar identidades:** Identidad activada en tu cuenta (la pedís desde [Identidad](https://raya.cash/dashboard/identity), en el dashboard: nos contás para qué la vas a usar y revisamos tu solicitud; hasta que la aprobemos, crear una verificación da `IDENTITY_NOT_ACTIVATED`) y, para los resultados, un destino de webhooks con los eventos de «Identidad». Ver [Identidad](#identidad).
+9. **Para darles cuentas con CVU a tus clientes:** una cuenta de empresa con Raya PSP activado (lo pedís desde [Raya PSP](https://raya.cash/dashboard/psp/customers), en el dashboard; hasta que lo aprobemos, crear clientes da `PSP_NOT_ACTIVATED`). Ver [Raya PSP](#raya-psp).
+10. **Para emitir facturas electrónicas de ARCA:** el Facturador configurado en [Negocios › Facturador](https://raya.cash/dashboard/invoicing), con tu punto de venta y tu certificado de ARCA (si no aparece en el dashboard, tu cuenta todavía no lo tiene; hasta que esté listo para emitir, crear una factura da `FACTURADOR_NOT_READY`). Ver [Facturador](#facturador).
+11. **Para probar sin mover plata:** un sandbox, si en el menú de tu perfil del dashboard aparece «Crear sandbox» o «Sandboxes». Ver [Sandbox](#sandbox).
 
 ## Instalación
 
@@ -139,7 +141,7 @@ transfer = rayacash.Transfer.create(
 page = rayacash.Transfer.list(direction="inbound")
 ```
 
-Para las apps, también `rayacash.OAuth.token(...)`, `rayacash.User.retrieve(...)` y `rayacash.ConnectOrder.create/retrieve/refund(...)`, con `rayacash.api_key` igual al `access_token` de la cuenta conectada. `rayacash.ConnectPayout.create/retrieve/list(...)` va con tu clave secreta, igual que `rayacash.IdentityVerification.create/retrieve/list/cancel/files(...)` (Identidad), `rayacash.PspCustomer`, `rayacash.PspTransfer` y `rayacash.PspBalance` ([Raya PSP](#raya-psp)) y `rayacash.Invoice.create/retrieve/list(...)` ([Facturador](#facturador)).
+Para las apps, también `rayacash.OAuth.token(...)`, `rayacash.User.retrieve(...)` y `rayacash.ConnectOrder.create/retrieve/refund(...)`, con `rayacash.api_key` igual al `access_token` de la cuenta conectada. `rayacash.ConnectPayout.create/retrieve/list(...)` va con tu clave secreta, igual que `rayacash.Merchant.create/retrieve/list/modify/deactivate/reactivate(...)` ([Merchants](#merchants)), `rayacash.IdentityVerification.create/retrieve/list/cancel/files(...)` (Identidad), `rayacash.PspCustomer`, `rayacash.PspTransfer` y `rayacash.PspBalance` ([Raya PSP](#raya-psp)) y `rayacash.Invoice.create/retrieve/list(...)` ([Facturador](#facturador)).
 
 Los dos estilos usan el mismo núcleo y se comportan igual. Preferí `RayaClient` si tu proceso usa más de una clave (por ejemplo, un `access_token` por cuenta conectada) o si querés configurar cada cliente por separado. `payment.refund()` usa el cliente del que vino el pago: si lo trajiste con un `RayaClient`, usa ese cliente; si no, la configuración global.
 
@@ -180,7 +182,7 @@ total = sum(Decimal(str(t.net_amount)) for t in page)  # exacto: Decimal("48169.
 Con una `Idempotency-Key` podés reintentar un POST sin miedo a que se haga dos veces: si ya lo procesamos, te devolvemos el mismo resultado.
 
 - **`transfers.create`, `connect.payouts.create`, `psp.transfers.create` e `invoices.create` exigen `idempotency_key`.** Generá un UUID v4 (`str(uuid.uuid4())`) para cada transferencia, payout o factura, **guardalo con la operación en tu base antes de llamar** y reusalo en cada reintento. Así, si tu proceso se corta después de mandar la request, el reintento no transfiere ni factura dos veces.
-- En `payments.create`, `payments.refund`, `identity.verifications.create`, `identity.verifications.cancel`, `psp.customers.create` y las acciones de un cliente de Raya PSP (`block`, `unblock`, `close` y `recreate`) es opcional pero recomendada. Si no la pasás, el SDK genera una que protege solo los reintentos de esa llamada.
+- En `payments.create`, `payments.refund`, las cuatro escrituras de los merchants (`payments.merchants.create`, `update`, `deactivate` y `reactivate`), `identity.verifications.create`, `identity.verifications.cancel`, `psp.customers.create` y las acciones de un cliente de Raya PSP (`block`, `unblock`, `close` y `recreate`) es opcional pero recomendada. Si no la pasás, el SDK genera una que protege solo los reintentos de esa llamada.
 - El SDK reintenta siempre con la misma clave. La que usó queda en `obj.last_response.idempotency_key` y en `error.idempotency_key`, para que puedas reintentar más tarde.
 - Guardamos cada clave 24 horas, para toda tu cuenta. Usar la misma clave con otros parámetros da `IdempotencyError` con `code == "IDEMPOTENCY_KEY_REUSED"`.
 - Si una transferencia, un payout o una factura terminó `failed` (o una factura, `rejected`), para intentarlo de nuevo usá una clave **nueva**: con la misma te devolvemos la respuesta original.
@@ -214,7 +216,7 @@ El SDK reintenta solo lo que es seguro reintentar, siempre con la misma `Idempot
 
 - Por defecto, **2 reintentos** (3 intentos en total). Cambialo con `RayaClient(max_network_retries=…)` o por llamada con `options={"max_network_retries": 0}`.
 - Si el servidor pide esperar más de 60 s (`Retry-After`), el SDK no se queda esperando: levanta el error con `error.retry_after` para que lo reprogrames.
-- **Timeout:** 65 s por intento (10 s para conectar). Crear un pago puede tardar hasta 40 s si damos de alta un CVU nuevo y el servidor corta a los 60 s, así que no lo bajes de 60. Cambialo con `RayaClient(timeout=…)` o por llamada con `options={"timeout": 90}`.
+- **Timeout:** 65 s por intento (10 s para conectar). Crear un pago puede tardar hasta 40 s si damos de alta un CVU nuevo (y crear un merchant o cambiar su descriptor, hasta 45 s) y el servidor corta a los 60 s, así que no lo bajes de 60. Cambialo con `RayaClient(timeout=…)` o por llamada con `options={"timeout": 90}`.
 
 ```python
 client = rayacash.RayaClient(max_network_retries=4, timeout=90)
@@ -243,6 +245,117 @@ for transfer in page.auto_paging_iter():
 ```
 
 Los cobros de tus pagos no aparecen en Transferencias: se siguen en cada `Payment` y con los webhooks `payment.*`. Los payouts sí aparecen, con el mismo `id`, y `connect.payouts.list()` pagina igual, con los mismos filtros salvo `direction`.
+
+## Merchants
+
+Si cobrás en nombre de las empresas que son tus clientes (por ejemplo, desde una plataforma de turnos, reservas o delivery), dalas de alta como **merchants**. Cada merchant tiene su **descriptor**: el nombre que ve quien paga en su banco o billetera y en la página de pago. Un pago que creás con `merchant` sale con un CVU a nombre de ese descriptor; el CUIT del CVU no es el del merchant ni el tuyo. La plata se acredita en tu cuenta, como la de cualquier pago: tus merchants no tienen una cuenta en Raya ni un saldo propio (para cobrar a nombre de otra cuenta de Raya está [Raya Connect](#raya-connect), y para darles a tus clientes un CVU con su propio saldo, [Raya PSP](#raya-psp)). Va con tu clave secreta y también funciona en el [sandbox](#sandbox). Si tu cuenta todavía no tiene los merchants habilitados, responde `PermissionDeniedError` con `code == "API_NOT_ENABLED"` (escribinos a soporte@raya.cash). `client.payments.merchants` existe desde la 1.5.0. La referencia completa de la API está en https://raya.cash/api/payments/merchants.
+
+El flujo:
+
+**1. Dalo de alta.** Antes de crearlo verificamos el descriptor con el banco, así que puede tardar hasta ~45 s: no bajes el timeout de 60 s (el del SDK es de 65 s) y usá una `idempotency_key`.
+
+```python
+import rayacash
+
+client = rayacash.RayaClient()  # con tu clave secreta, de RAYA_SECRET_KEY
+
+merchant = client.payments.merchants.create(
+    name="Panadería Ejemplo",  # para vos: quien paga ve el descriptor
+    descriptor="PANADERIA EJEMPLO",  # lo que ve quien paga
+    tax_id="30715986423",  # su CUIL o CUIT, 11 dígitos sin guiones
+    idempotency_key=comercio.merchant_idempotency_key,  # un UUID v4 guardado con tu comercio
+)
+print(merchant.id, merchant.status)  # mch_…, active
+```
+
+El descriptor tiene de 3 a 40 caracteres (letras, números, espacios y `.` `&` `-`), al menos una letra y ningún número de 6 cifras o más, y no puede incluir un nombre reservado; lo guardamos en mayúsculas y sin tildes: las letras con tilde o diéresis y la ñ quedan sin la marca (`"Panadería Ejemplo"` queda `"PANADERIA EJEMPLO"`, y `"Peñón"`, `"PENON"`), y cualquier otro carácter fuera de la lista (como `,`, `’` o `°`) da error. Si no cumple, `InvalidRequestError` con `PARAMETER_INVALID` y `error.param == "descriptor"`. Si el banco no lo acepta, el merchant no se crea: `UnprocessableEntityError` con `code == "DESCRIPTOR_REJECTED"`. Si el banco no responde, tampoco: `APIError` con `code == "BANK_UNAVAILABLE"` y `error.retry_after`, que el SDK no espera (es de más de 60 s); reintentar más tarde, también con la misma `idempotency_key`, es un intento nuevo con el banco.
+
+```python
+try:
+    merchant = client.payments.merchants.create(
+        name="Panadería Ejemplo", descriptor="PANADERIA EJEMPLO", tax_id=cuit, idempotency_key=key
+    )
+except rayacash.UnprocessableEntityError as error:
+    if error.code == "DESCRIPTOR_REJECTED":
+        print("El banco no aceptó el descriptor: probá con otro.")
+except rayacash.APIError as error:
+    if error.code == "BANK_UNAVAILABLE":
+        print(f"No se creó: probá de nuevo en {error.retry_after} s.")
+```
+
+**2. Cobrale a su nombre.** Pasá su `id` en `merchant` al crear el pago:
+
+```python
+payment = client.payments.create(
+    amount=15000,
+    description="Pedido #1042",
+    merchant=merchant.id,  # mch_…: el CVU sale a nombre de su descriptor
+    idempotency_key=order.payment_idempotency_key,
+)
+print(payment.bank_transfer.cvu, payment.get("merchant"))  # el CVU y mch_…
+```
+
+Es un pago como cualquier otro (los mismos estados y los mismos webhooks `payment.*`), con el `id` del merchant en `payment.get("merchant")`. Si damos de alta un CVU a su nombre, crear el pago puede tardar hasta ~40 s. Si en ese momento no tenemos un CVU a su nombre, sale con uno a nombre de tu descriptor (o, si tampoco hay, de Raya Cash) y lleva igual el `id` del merchant. El merchant tiene que estar `active` (si no, `ConflictError` con `code == "MERCHANT_STATUS_CONFLICT"`); un `id` que no es de tu cuenta da `NotFoundError` con `code == "MERCHANT_NOT_FOUND"` y `error.param == "merchant"`.
+
+**3. Consultalo y listá los tuyos**, del más nuevo al más viejo:
+
+```python
+merchant = client.payments.merchants.retrieve("mch_8fK2nQ4xLz7Rb1Tv9Wc3Yd5H")
+print(merchant.descriptor, merchant.status)  # PANADERIA EJEMPLO active
+
+for merchant in client.payments.merchants.list(
+    status="active",  # active o inactive
+    limit=100,  # de 1 a 100 (por defecto, 20)
+).auto_paging_iter():
+    print(merchant.id, merchant.name)
+```
+
+La lista no se filtra por CUIL ni por CUIT (sería un dato personal en la URL): guardá el `id` de cada merchant con tu comercio.
+
+**4. Cambiale el nombre o el descriptor** con `update`, mandando solo lo que cambia:
+
+```python
+merchant = client.payments.merchants.update(merchant.id, descriptor="PANADERIA EJEMPLO CENTRO")
+```
+
+Un descriptor nuevo lo verificamos con el banco, como al crearlo: si no lo acepta o no responde, no cambia nada (tampoco `name`). Los pagos nuevos salen con el descriptor nuevo y los que ya creaste conservan su CVU. En el estilo global es `rayacash.Merchant.modify(merchant_id, ...)` o `merchant.modify(...)`, nunca `update`: un `Merchant` es un `dict` y `merchant.update(...)` es `dict.update`.
+
+**5. Desactivalo** cuando dejás de cobrar a su nombre:
+
+```python
+merchant = client.payments.merchants.deactivate(merchant.id)  # o merchant.deactivate()
+print(merchant.status, merchant.deactivated_by)  # inactive account
+```
+
+Los pagos que ya creaste a su nombre siguen igual; uno nuevo da `ConflictError` con `code == "MERCHANT_STATUS_CONFLICT"`. `reactivate` lo vuelve a activar, pero no si lo desactivamos nosotros (`deactivated_by` es `"raya"`: tampoco lo podés actualizar) o si su descriptor ya no se puede usar: también da `MERCHANT_STATUS_CONFLICT`; escribinos a soporte@raya.cash. Repetir una acción no cambia nada: un merchant que ya está como pediste vuelve igual.
+
+```python
+try:
+    merchant = client.payments.merchants.reactivate(merchant.id)  # o merchant.reactivate()
+except rayacash.ConflictError as error:
+    if error.code == "MERCHANT_STATUS_CONFLICT" and error.data:
+        print(f"No se puede: está {error.data['status']} ({error.data['deactivated_by']}).")
+```
+
+| Estado | Qué quiere decir |
+|---|---|
+| `active` | Le podés cobrar: los pagos con `merchant` salen a nombre de su descriptor. |
+| `inactive` | Desactivado (`deactivated_by` es `"account"` si lo desactivaste vos y `"raya"` si fuimos nosotros): un pago nuevo a su nombre da `MERCHANT_STATUS_CONFLICT`. |
+
+| Método | Endpoint |
+|---|---|
+| `client.payments.merchants.create(*, name, descriptor, tax_id, idempotency_key=None, options=None)` | `POST /v1/payments/merchants` |
+| `client.payments.merchants.retrieve(merchant_id, *, options=None)` | `GET /v1/payments/merchants/:id` |
+| `client.payments.merchants.list(*, status=None, limit=None, cursor=None, options=None)` | `GET /v1/payments/merchants` |
+| `client.payments.merchants.update(merchant_id, *, name=None, descriptor=None, idempotency_key=None, options=None)` | `POST /v1/payments/merchants/:id` |
+| `client.payments.merchants.deactivate(merchant_id, *, idempotency_key=None, options=None)` | `POST /v1/payments/merchants/:id/deactivate` |
+| `client.payments.merchants.reactivate(merchant_id, *, idempotency_key=None, options=None)` | `POST /v1/payments/merchants/:id/reactivate` |
+
+- Cada método tiene su `*_async`. En el estilo global, `rayacash.Merchant.create/retrieve/list/modify/deactivate/reactivate(...)`; `merchant.modify()`, `deactivate()` y `reactivate()` usan el `RayaClient` del que vino el merchant.
+- Sin `idempotency_key`, las cuatro escrituras generan un UUID v4 por llamada, que protege los reintentos de esa llamada. Si llegaste al tope diario de altas, `RateLimitError` con `error.data["limit"] == "daily"` y `error.retry_after`. Como con cualquier 429, si `error.retry_after` es de 60 s o menos el SDK espera y reintenta solo, con la misma `idempotency_key`; si pasa de 60 s, levanta el `RateLimitError` enseguida.
+- Antes de mandar, el SDK solo mira lo que nunca puede andar: `name`, `descriptor` y `tax_id` tienen que ser `str`, y `merchant` (en `payments.create`), el `id` como `str`, no el `Merchant`; si no, `TypeError` sin mandar nada. Lo demás lo responde la API con `PARAMETER_INVALID` y el campo en `error.param`, también un `tax_id` que es el CUIL o CUIT de tu propia cuenta.
+- Los errores propios: `MERCHANT_NOT_FOUND` (404, `NotFoundError`; en `payments.create`, con `error.param == "merchant"`), `MERCHANT_STATUS_CONFLICT` (409, `ConflictError`, con `error.data["status"]` y `error.data["deactivated_by"]`) y `DESCRIPTOR_REJECTED` (422, `UnprocessableEntityError`, con `error.data["field"] == "descriptor"`). Si mandás `merchant` y tu cuenta todavía no tiene merchants, `payments.create` responde `PermissionDeniedError` con `code == "API_NOT_ENABLED"`.
+- **El CUIL o CUIT de un merchant puede ser el de una persona: es un dato personal.** Mandalo solo para darlo de alta y no lo loguees (`print(merchant)` lo muestra). Las respuestas de la API, con su `tax_id`, quedan 30 días en [Developers › Logs](https://raya.cash/dashboard/developers/logs).
 
 ## Raya Connect
 
@@ -801,13 +914,13 @@ Todos los errores heredan de `rayacash.RayaError`. **Decidí con `error.code`** 
 | Clase | HTTP | Códigos | Qué hacer |
 |---|---|---|---|
 | `InvalidRequestError` | 400, 405, 413 y los demás `4xx` | `PARAMETER_MISSING`, `PARAMETER_INVALID`, `PARAMETER_UNKNOWN`, `INVALID_JSON`, `OAUTH_GRANT_INVALID`… | Corregí la request: `error.param` dice qué parámetro falló. `OAUTH_GRANT_INVALID`: el `code` ya se usó, venció o la `redirect_uri` no coincide. |
-| `NotFoundError` (subclase de la anterior) | 404 | `PAYMENT_NOT_FOUND`, `TRANSFER_NOT_FOUND`, `ORDER_NOT_FOUND`, `USER_NOT_FOUND`, `NOT_FOUND`, `PAYOUT_NOT_FOUND`, `VERIFICATION_NOT_FOUND`, `CUSTOMER_NOT_FOUND`, `INVOICE_NOT_FOUND` | No existe, no es de tu cuenta o no es de una cuenta conectada a tu app. |
+| `NotFoundError` (subclase de la anterior) | 404 | `PAYMENT_NOT_FOUND`, `TRANSFER_NOT_FOUND`, `ORDER_NOT_FOUND`, `USER_NOT_FOUND`, `NOT_FOUND`, `PAYOUT_NOT_FOUND`, `VERIFICATION_NOT_FOUND`, `CUSTOMER_NOT_FOUND`, `INVOICE_NOT_FOUND`, `MERCHANT_NOT_FOUND` | No existe, no es de tu cuenta o no es de una cuenta conectada a tu app. |
 | `AuthenticationError` | 401 | `API_KEY_MISSING`, `API_KEY_INVALID`, `API_KEY_EXPIRED`, `ACCESS_TOKEN_INVALID`, `ACCESS_TOKEN_REVOKED`, `OAUTH_CLIENT_INVALID`… | Revisá la clave secreta o el `access_token`. `ACCESS_TOKEN_REVOKED`: la cuenta desconectó tu app. |
-| `PermissionDeniedError` | 403 | `API_KEY_ACCOUNT_LOCKED`, `API_NOT_ENABLED`, `MERCHANT_NOT_CONFIGURED`, `TRANSFERS_BLOCKED`, `CONNECTED_ACCOUNT_LOCKED`, `CONNECTED_ACCOUNT_NOT_CONFIGURED`, `APP_DISABLED`, `PAYOUT_ORIGIN_UNAVAILABLE`, `SANDBOX_NOT_SUPPORTED`, `SANDBOX_ONLY`, `IDENTITY_NOT_ACTIVATED`, `PSP_NOT_ACTIVATED`, `FACTURADOR_NOT_READY` | La cuenta (o la cuenta conectada, o tu app) no puede hacer esto todavía. `PAYOUT_ORIGIN_UNAVAILABLE`: configurá el descriptor del comercio. `SANDBOX_NOT_SUPPORTED`: ese endpoint todavía no está disponible en el sandbox (usaste una clave de prueba, por ejemplo en Identidad). `SANDBOX_ONLY`: `client.test_helpers` solo funciona en un sandbox, con su clave de prueba. `IDENTITY_NOT_ACTIVATED`: activá Identidad desde el dashboard antes de crear verificaciones. `PSP_NOT_ACTIVATED`: activá Raya PSP desde el dashboard antes de crear clientes o transferir en su nombre. Si no lo aprobamos, escribinos a soporte@raya.cash. `FACTURADOR_NOT_READY`: el Facturador todavía no puede emitir facturas; `error.data["reason"]` dice por qué (revisalo en Negocios › Facturador). |
+| `PermissionDeniedError` | 403 | `API_KEY_ACCOUNT_LOCKED`, `API_NOT_ENABLED`, `MERCHANT_NOT_CONFIGURED`, `TRANSFERS_BLOCKED`, `CONNECTED_ACCOUNT_LOCKED`, `CONNECTED_ACCOUNT_NOT_CONFIGURED`, `APP_DISABLED`, `PAYOUT_ORIGIN_UNAVAILABLE`, `SANDBOX_NOT_SUPPORTED`, `SANDBOX_ONLY`, `IDENTITY_NOT_ACTIVATED`, `PSP_NOT_ACTIVATED`, `FACTURADOR_NOT_READY`, `API_KEY_IP_NOT_ALLOWED`, `API_KEY_DESTINATION_NOT_ALLOWED` | La cuenta (o la cuenta conectada, o tu app) no puede hacer esto todavía. `PAYOUT_ORIGIN_UNAVAILABLE`: configurá el descriptor del comercio. `SANDBOX_NOT_SUPPORTED`: ese endpoint todavía no está disponible en el sandbox (usaste una clave de prueba, por ejemplo en Identidad). `SANDBOX_ONLY`: `client.test_helpers` solo funciona en un sandbox, con su clave de prueba. `IDENTITY_NOT_ACTIVATED`: activá Identidad desde el dashboard antes de crear verificaciones. `PSP_NOT_ACTIVATED`: activá Raya PSP desde el dashboard antes de crear clientes o transferir en su nombre. Si no lo aprobamos, escribinos a soporte@raya.cash. `FACTURADOR_NOT_READY`: el Facturador todavía no puede emitir facturas; `error.data["reason"]` dice por qué (revisalo en Negocios › Facturador). `API_KEY_IP_NOT_ALLOWED`: tu clave es [restringida](#seguridad) por IP y la request salió de una IP que no está permitida (la que vimos, en `error.data["ip"]`; `error.data` es `None` si no pudimos determinarla): sumala rotando la clave en Developers › API Keys. `API_KEY_DESTINATION_NOT_ALLOWED`: tu clave solo puede transferir a cuentas del mismo titular (no se descontó nada). |
 | `IdempotencyError` | 409 | `IDEMPOTENCY_KEY_REUSED`, `IDEMPOTENCY_KEY_IN_USE` | Una clave por operación; si está en uso, reintentá más tarde con la misma. |
-| `ConflictError` | 409 | `PAYMENT_NOT_REFUNDABLE`, `PAYMENT_NOT_PENDING`, `VERIFICATION_NOT_CANCELABLE`, `CUSTOMER_ALREADY_EXISTS`, `CUSTOMER_STATUS_CONFLICT` | Mirá `error.data["status"]` (el estado actual) y, en un reembolso, `error.data.get("reason")`. `PAYMENT_NOT_PENDING`: el pago de prueba que querés simular ya no está pendiente. `CUSTOMER_ALREADY_EXISTS`: ya tenés ese cliente de Raya PSP, o ya usaste esa verificación de Identidad para otro (`error.data["customer"]`). `CUSTOMER_STATUS_CONFLICT`: su estado no permite la operación (también `error.data["blocked_by"]`). |
-| `UnprocessableEntityError` | 422 | `INSUFFICIENT_BALANCE`, `LIMIT_EXCEEDED`, `DESTINATION_NOT_FOUND`, `DESTINATION_INACTIVE`, `DESTINATION_NOT_SUPPORTED`, `REFUND_FAILED`, `CUSTOMER_INSUFFICIENT_BALANCE`, `CUSTOMER_DATA_MISMATCH`, `TAX_ID_NOT_REGISTERED` | No se arregla reintentando: mostráselo a la persona. `CUSTOMER_DATA_MISMATCH`: la razón social de una persona jurídica no coincide con la del Registro Nacional de Sociedades (`error.data["field"]` es `"name"`). |
-| `RateLimitError` | 429 | `RATE_LIMITED` | Esperá `error.retry_after` segundos. En Identidad, si llegaste a un tope de tu cuenta, `error.data["limit"]` es `"open"` o `"daily"`. |
+| `ConflictError` | 409 | `PAYMENT_NOT_REFUNDABLE`, `PAYMENT_NOT_PENDING`, `VERIFICATION_NOT_CANCELABLE`, `CUSTOMER_ALREADY_EXISTS`, `CUSTOMER_STATUS_CONFLICT`, `MERCHANT_STATUS_CONFLICT` | Mirá `error.data["status"]` (el estado actual) y, en un reembolso, `error.data.get("reason")`. `PAYMENT_NOT_PENDING`: el pago de prueba que querés simular ya no está pendiente. `CUSTOMER_ALREADY_EXISTS`: ya tenés ese cliente de Raya PSP, o ya usaste esa verificación de Identidad para otro (`error.data["customer"]`). `CUSTOMER_STATUS_CONFLICT`: su estado no permite la operación (también `error.data["blocked_by"]`). `MERCHANT_STATUS_CONFLICT`: el merchant está `inactive` (también `error.data["deactivated_by"]`: `"raya"` si lo desactivamos nosotros). |
+| `UnprocessableEntityError` | 422 | `INSUFFICIENT_BALANCE`, `LIMIT_EXCEEDED`, `DESTINATION_NOT_FOUND`, `DESTINATION_INACTIVE`, `DESTINATION_NOT_SUPPORTED`, `REFUND_FAILED`, `CUSTOMER_INSUFFICIENT_BALANCE`, `CUSTOMER_DATA_MISMATCH`, `TAX_ID_NOT_REGISTERED`, `DESCRIPTOR_REJECTED` | No se arregla reintentando: mostráselo a la persona. `CUSTOMER_DATA_MISMATCH`: la razón social de una persona jurídica no coincide con la del Registro Nacional de Sociedades (`error.data["field"]` es `"name"`). `DESCRIPTOR_REJECTED`: el banco no aceptó el descriptor del merchant (`error.data["field"]` es `"descriptor"`): probá con otro. |
+| `RateLimitError` | 429 | `RATE_LIMITED` | Esperá `error.retry_after` segundos. En Identidad, si llegaste a un tope de tu cuenta, `error.data["limit"]` es `"open"` o `"daily"`; en las altas de merchants, `"daily"`. |
 | `APIError` | 5xx y 408 | `INTERNAL_ERROR`, `BANK_UNAVAILABLE`, `CVU_UNAVAILABLE`, `API_UNAVAILABLE`, `TEMPORARILY_UNAVAILABLE` | Reintentá más tarde, en los POST con la misma `idempotency_key`. |
 | `APIConnectionError` | — | `NETWORK_ERROR`, `TIMEOUT` | No llegó respuesta: reintentá con la misma `idempotency_key`. |
 
@@ -887,6 +1000,7 @@ def raya_webhook():
 - Los `psp.*` los elegís en Developers › Webhooks, en el grupo «Raya PSP», que aparece cuando tu cuenta tiene Raya PSP aprobado. Puede llegar un `psp.transfer.received` antes que el `psp.customer.activated` de ese cliente.
 - «Enviar evento de prueba» (en Developers › Webhooks) manda un `webhook.test`: respondé `2xx` e ignoralo.
 - `event.livemode` es `True` en los eventos de tu cuenta real y `False` en los de un [sandbox](#sandbox). Un evento creado antes de que la API sumara este campo (un reintento o un reenvío desde el dashboard) no lo trae, y de antemano no sabés cuál es así: leelo siempre con `event.get("livemode", True)`, porque `event.livemode` levanta `AttributeError` si falta.
+- El `Payment` de un pago que creaste a nombre de uno de tus [merchants](#merchants) trae su `id` en `merchant` (si no, `None`). En un evento creado antes de que la API sumara ese campo, el pago no lo trae: leelo con `payment.get("merchant")`.
 - La firma tolera 5 minutos de diferencia con tu reloj (`tolerance=300`). Mientras rotás el secreto llegan dos firmas: alcanza con que coincida una.
 - Con `client.construct_event(...)` el evento queda ligado a ese cliente: `event.data.object.refund()` (o `.cancel()`, en una verificación, o `.block()`, en un `PspCustomer`) usa su clave. Para un `ConnectOrder`, el cliente tiene que llevar el `access_token` de la cuenta conectada.
 
@@ -920,8 +1034,9 @@ print(other.status, other.failure_code)  # failed amount_mismatch
 - `amount` simula otro monto: con menos que el del pago queda `failed`, con `failure_code` en `"amount_mismatch"` (en tu cuenta real, además, se devuelve solo); con lo mismo o más queda `succeeded`, con `amount_received` en lo simulado.
 - No lleva `idempotency_key`. Simular un pago que ya no está `pending` (ya simulado o vencido) da `ConflictError` con `code == "PAYMENT_NOT_PENDING"` y el estado en `error.data["status"]`: si te llega después de un corte de red, el SDK reintentó y la primera simulación ya se aplicó. Un id que no es de este sandbox da `NotFoundError` (`PAYMENT_NOT_FOUND`), y una clave real, `PermissionDeniedError` (`SANDBOX_ONLY`).
 - **Saldo y reembolsos.** Lo que se acredita se suma en el momento al saldo de prueba (`client.balance.retrieve()` con la clave del sandbox). `payments.refund` devuelve al instante, sin chequeo de saldo, en los mismos 30 días que en tu cuenta real.
+- **Merchants.** `client.payments.merchants` funciona con la clave de prueba igual que en tu cuenta real, pero sin el banco: crear un merchant o cambiar su descriptor es al instante y queda `active` (en tu cuenta real puede tardar hasta ~45 s o responder `DESCRIPTOR_REJECTED` o `BANK_UNAVAILABLE`). Un pago de prueba con `merchant` lleva su `id` y usa el mismo CVU y alias de prueba que los demás. Nosotros nunca desactivamos un merchant de un sandbox.
 - **Webhooks.** Los destinos se crean en Developers › Webhooks, adentro del sandbox: hasta 3, con 3 intentos por entrega. Llegan los `payment.*` y los `connect.order.*` (además de `webhook.test`), con `event.livemode` en `False`. Creá el destino antes de simular: cada destino recibe solo los eventos que ocurren después de crearlo, así que los de un pago que simulaste antes no le llegan ni se pueden reenviar. Para probar en tu máquina sin publicar una URL, usá rayacash-cli (necesita Node.js 22 o más nuevo): copiá a `RAYA_WEBHOOK_SECRET` el secreto de tu máquina que muestra `npx rayacash-cli listen --print-secret` y abrí la escucha con `npx rayacash-cli listen --forward-to localhost:8000/webhooks/raya` (toma la clave secreta de prueba de la variable `RAYA_SECRET_KEY` de esa terminal, no de tu `.env`, o de `npx rayacash-cli login`): le reenvía a tu servidor los eventos del sandbox que ocurren con la escucha abierta, firmados con ese secreto.
-- El sandbox tiene sus propios límites de requests, que comparten todos tus sandboxes, y un tope diario de pagos de prueba: pasados, `RateLimitError` (`RATE_LIMITED`) con `error.retry_after`.
+- El sandbox tiene sus propios límites de requests, que comparten todos tus sandboxes, un tope diario de pagos de prueba y otro de altas de merchants: pasados, `RateLimitError` (`RATE_LIMITED`) con `error.retry_after`.
 
 **Raya Connect con usuarios de prueba.** Adentro del sandbox, creá una app en Developers › Apps (su `client_secret` es `raya_cs_test_…`) y, en «Usuarios de prueba», los usuarios que la van a conectar (hasta 20 por sandbox), cada uno con su email y su contraseña. El link de autorización es el de siempre, con el `client_id` de esa app: la pantalla le pide al usuario de prueba su email y su contraseña, y el canje (`client.oauth.token(...)`, con el `client_secret` de prueba) devuelve un `access_token` de prueba (`raya_at_test_…`). Con él, `users.retrieve` (una persona inventada) y `connect.orders` funcionan igual que en tu cuenta real. Para simular el pago de una orden, pasá su `id` con la clave secreta de prueba del sandbox (la dueña de la app), no con el `access_token`: vuelve el `ConnectOrder`, ligado al cliente de esa clave. Para consultarlo o reembolsarlo, usá el cliente del `access_token` (`connected.connect.orders.retrieve(...)` o `connected.connect.orders.refund(...)`): su `refund()` iría con la clave secreta y daría `AuthenticationError` con `code == "ACCESS_TOKEN_INVALID"`.
 
@@ -942,7 +1057,7 @@ print(simulated.status)  # succeeded: 44500 al saldo de prueba del usuario y 500
 
 - Tiene su `*_async`. En el estilo global, `rayacash.Payment.simulate_transfer(...)`, con `rayacash.api_key` igual a la clave secreta de prueba. `client.test_helpers` existe desde la 1.2.0.
 - **Todavía no está disponible en el sandbox:** las transferencias (`client.transfers`), los payouts (`client.connect.payouts`), Identidad (`client.identity`), Raya PSP (`client.psp`) y el Facturador (`client.invoices`) responden `PermissionDeniedError` con `code == "SANDBOX_NOT_SUPPORTED"`. Tampoco Raya.js con la clave pública de prueba, los links de pago ni la configuración del negocio.
-- **Al pasar a producción:** usá tu clave real (`raya_sk_live_…`) con tu negocio configurado (ver [Antes de empezar](#antes-de-empezar)) y sacá las llamadas a `client.test_helpers`, que con una clave real responden `SANDBOX_ONLY`. Los destinos de webhooks y las apps del sandbox no pasan a tu cuenta real: creá los tuyos ahí (en `RAYA_WEBHOOK_SECRET`, el secreto del destino de tu cuenta real). En tu cuenta real, lo cobrado se suma al saldo cuando se liquida, un pago de menos se devuelve solo y un reembolso puede dar `INSUFFICIENT_BALANCE`.
+- **Al pasar a producción:** usá tu clave real (`raya_sk_live_…`) con tu negocio configurado (ver [Antes de empezar](#antes-de-empezar)) y sacá las llamadas a `client.test_helpers`, que con una clave real responden `SANDBOX_ONLY`. Los destinos de webhooks y las apps del sandbox no pasan a tu cuenta real: creá los tuyos ahí (en `RAYA_WEBHOOK_SECRET`, el secreto del destino de tu cuenta real). Tus merchants tampoco: crealos de nuevo con la clave real, porque los `mch_…` del sandbox no existen en tu cuenta real (`NotFoundError` con `code == "MERCHANT_NOT_FOUND"`). En tu cuenta real, lo cobrado se suma al saldo cuando se liquida, un pago de menos se devuelve solo y un reembolso puede dar `INSUFFICIENT_BALANCE`.
 
 ## Tests de tu integración
 
@@ -987,7 +1102,7 @@ client = rayacash.RayaClient(
 ```
 
 - **Proxies y certificados:** pasá tus propios `httpx.Client` / `httpx.AsyncClient`. httpx también respeta `HTTPS_PROXY`.
-- **`app_info`:** identifica tu plugin en el `User-Agent` (`rayacash-python/1.4.0 … mi-plugin/1.2.0`), que ves en [Developers › Logs](https://raya.cash/dashboard/developers/logs). En el estilo global: `rayacash.set_app_info("mi-plugin", version="1.2.0")`.
+- **`app_info`:** identifica tu plugin en el `User-Agent` (`rayacash-python/1.5.0 … mi-plugin/1.2.0`), que ves en [Developers › Logs](https://raya.cash/dashboard/developers/logs). En el estilo global: `rayacash.set_app_info("mi-plugin", version="1.2.0")`.
 - **Logging:** el SDK usa el logger `rayacash`. Con `RAYA_LOG=info` (o `rayacash.log = "info"`) ves cada request, su status, su `request_id` y los reintentos en stderr; con `debug`, también la query y la idempotency key. Vale para todo el proceso, también para cada `RayaClient`. Nunca logueamos la clave ni los bodies.
 - **Cerrar:** `client.close()` / `await client.aclose()`, o usá `with` / `async with`.
 - **Endpoints nuevos:** si la API suma un endpoint antes que el SDK, usá `client.raw_request("get", "/v1/…", params=…, body=…)`: tiene la misma autenticación, reintentos y errores. La query va en `params`, nunca en la ruta.
@@ -1000,7 +1115,9 @@ client = rayacash.RayaClient(
 - **`person` y las imágenes de Identidad son datos personales.** No los loguees (`print(verification)` muestra `person`), guardá solo lo que necesitás y bajá las imágenes desde tu servidor. Los eventos nunca traen `person`, e Identity.js, en el navegador, no usa ninguna clave: solo el `id` de la verificación.
 - **El CUIL, el nombre y las fotos del DNI de tus clientes de Raya PSP también son datos personales.** Mandalos solo con su consentimiento, no los loguees y, si mandás fotos, que sus URLs venzan pronto.
 - **El DNI de quien te compra también es un dato personal:** mandalo solo para facturarle y no lo loguees. El certificado y la clave privada de ARCA del Facturador los cargás solo en Negocios › Facturador: nunca van en tu código, en tu repositorio ni en una request a la API.
+- **El CUIL o CUIT de tus merchants también puede ser un dato personal** (el de una persona): mandalo solo para darlos de alta y no lo loguees (`print(merchant)` lo muestra).
 - Si la clave se filtró, rotala en Developers › API Keys con vencimiento «Ahora»: la anterior deja de funcionar al instante.
+- Podés **restringir** la clave secreta, al crearla o al rotarla en Developers › API Keys: que solo funcione desde las IPs de tus servidores (IPv4 e IPv6, sueltas o en rangos; si tu servidor tiene IPv6, cargá también esa) y que solo transfiera a cuentas del mismo titular. Desde otra IP, cualquier llamada da `PermissionDeniedError` con `code == "API_KEY_IP_NOT_ALLOWED"` (la IP que vimos, en `error.data["ip"]`; `error.data` es `None` si no pudimos determinarla); una transferencia o un payout a otro titular, `PermissionDeniedError` con `code == "API_KEY_DESTINATION_NOT_ALLOWED"`. Las claves de prueba nunca son restringidas. No cargues la IP de una VPN ni de un servicio que la comparte con otros usuarios (por ejemplo, WARP o Zero Trust de Cloudflare sin una IP de salida dedicada): si la clave se filtra, cualquiera que salga por esa IP podría usarla. Ver [Claves restringidas](https://raya.cash/api/authentication/restricted-keys).
 - Las requests que hacés con la clave secreta quedan 30 días en [Developers › Logs](https://raya.cash/dashboard/developers/logs).
 
 ## Versionado y compatibilidad

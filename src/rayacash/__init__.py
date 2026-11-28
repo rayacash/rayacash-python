@@ -12,6 +12,13 @@ Estilo global, con la configuración del módulo::
     rayacash.api_key = os.environ["RAYA_SECRET_KEY"]
     payment = rayacash.Payment.create(amount=15000)
 
+Merchants (cobrar a nombre de las empresas que son tus clientes, con tu clave secreta)::
+
+    merchant = client.payments.merchants.create(
+        name="Panadería Ejemplo", descriptor="PANADERIA EJEMPLO", tax_id=cuit
+    )
+    payment = client.payments.create(amount=15000, merchant=merchant.id)  # CVU a su nombre
+
 Raya Connect (cobrar a nombre de otra cuenta con tu comisión)::
 
     token = client.oauth.token(client_id, client_secret, code, redirect_uri)
@@ -62,7 +69,7 @@ from rayacash._version import VERSION
 __version__ = VERSION
 
 # --- Configuración del estilo global -------------------------------------------------------
-# Solo la usan rayacash.Balance / Transfer / Payment / OAuth / User / ConnectOrder /
+# Solo la usan rayacash.Balance / Transfer / Payment / Merchant / OAuth / User / ConnectOrder /
 # ConnectPayout / IdentityVerification / PspCustomer / PspTransfer / PspBalance / Invoice. Un
 # RayaClient tiene la suya, salvo el logging (log y RAYA_LOG), que vale para todo el proceso.
 
@@ -132,6 +139,7 @@ from rayacash._invoice import (  # noqa: E402
     InvoiceType,
 )
 from rayacash._list_object import AnyIterator, ListObject  # noqa: E402
+from rayacash._merchant import Merchant, MerchantDeactivatedBy, MerchantStatus  # noqa: E402
 from rayacash._oauth import OAuth, OAuthToken  # noqa: E402
 from rayacash._payment import Payment, PaymentStatus  # noqa: E402
 from rayacash._psp_balance import PspBalance, PspCustomerBalance  # noqa: E402
@@ -220,6 +228,9 @@ __all__ = [
     "InvoiceStatus",
     "InvoiceType",
     "ListObject",
+    "Merchant",
+    "MerchantDeactivatedBy",
+    "MerchantStatus",
     "NotFoundError",
     "OAuth",
     "OAuthToken",

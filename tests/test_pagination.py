@@ -7,6 +7,7 @@ import pytest
 
 import rayacash
 from tests import fixtures_facturador as facturador
+from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
 from tests.fixtures import transfer_page
 from tests.fixtures_apps import PAYOUT_COMPLETED
@@ -401,3 +402,93 @@ def test_invoices_global_auto_paging(api: MockAPI) -> None:
     assert [invoice.id for invoice in page.auto_paging_iter()] == ["i1", "i2", "i3", "i4", "i5"]
     assert [r.url.params.get("cursor") for r in api.requests] == [None, "k1", "k2"]
     assert {r.headers["authorization"] for r in api.requests} == {f"Bearer {TEST_KEY}"}
+
+
+# --- Merchants: payments.merchants.list ----------------------------------------------------------
+
+
+def queue_three_merchant_pages(api: MockAPI) -> None:
+    api.add(200, merchants.merchant_page(["m1", "m2"], next_cursor="k1"))
+    api.add(200, merchants.merchant_page(["m3", "m4"], next_cursor="k2"))
+    api.add(200, merchants.merchant_page(["m5"], next_cursor=None))
+
+
+def test_merchants_auto_paging(client: rayacash.RayaClient, api: MockAPI) -> None:
+    queue_three_merchant_pages(api)
+    page = client.payments.merchants.list(status="active", limit=2, options={"api_key": OTHER_KEY})
+    found = list(page.auto_paging_iter())
+    assert [merchant.id for merchant in found] == ["m1", "m2", "m3", "m4", "m5"]
+    assert all(type(merchant) is rayacash.Merchant for merchant in found)
+    assert len(api.requests) == 3  # al llegar al final no pide otra página
+    filters = {"status": "active", "limit": "2"}
+    assert [dict(r.url.params) for r in api.requests] == [
+        filters,
+        {**filters, "cursor": "k1"},
+        {**filters, "cursor": "k2"},
+    ]
+    assert {r.url.path for r in api.requests} == {"/v1/payments/merchants"}
+    # Las opciones de la primera request también viajan en las siguientes.
+    assert {r.headers["authorization"] for r in api.requests} == {f"Bearer {OTHER_KEY}"}
+
+
+def test_merchants_async_auto_paging(client: rayacash.RayaClient, api: MockAPI) -> None:
+    queue_three_merchant_pages(api)
+
+    async def collect() -> list[str]:
+        page = await client.payments.merchants.list_async(status="inactive")
+        return [merchant.id async for merchant in page.auto_paging_iter()]
+
+    assert asyncio.run(collect()) == ["m1", "m2", "m3", "m4", "m5"]
+    assert [dict(r.url.params) for r in api.requests][1:] == [
+        {"status": "inactive", "cursor": "k1"},
+        {"status": "inactive", "cursor": "k2"},
+    ]
+
+
+def test_merchants_paging_can_stop_halfway(client: rayacash.RayaClient, api: MockAPI) -> None:
+    queue_three_merchant_pages(api)
+    ids: list[str] = []
+    for merchant in client.payments.merchants.list().auto_paging_iter():
+        ids.append(merchant.id)
+        if len(ids) == 3:
+            break
+    assert ids == ["m1", "m2", "m3"]
+    assert len(api.requests) == 2
+    assert api.pending == 1
+
+
+def test_merchants_next_page(client: rayacash.RayaClient, api: MockAPI) -> None:
+    api.add(200, merchants.merchant_page(["m1"], next_cursor=merchants.NEXT_CURSOR))
+    page = client.payments.merchants.list(limit=1)
+    assert page.has_more is True
+    api.add(200, merchants.merchant_page(["m2"], next_cursor=None))
+    second = page.next_page()
+    assert [merchant.id for merchant in second] == ["m2"]
+    assert dict(api.last.url.params) == {"limit": "1", "cursor": merchants.NEXT_CURSOR}
+    # En la última página no pide nada.
+    assert second.next_page().data == []
+    assert asyncio.run(second.next_page_async()).data == []
+    assert len(api.requests) == 2
+
+
+def test_merchants_global_auto_paging(api: MockAPI) -> None:
+    rayacash.api_key = TEST_KEY
+    rayacash.http_client = api.sync_client()
+    queue_three_merchant_pages(api)
+    page = rayacash.Merchant.list(limit=2)
+    assert [merchant.id for merchant in page.auto_paging_iter()] == ["m1", "m2", "m3", "m4", "m5"]
+    assert [r.url.params.get("cursor") for r in api.requests] == [None, "k1", "k2"]
+    assert {r.headers["authorization"] for r in api.requests} == {f"Bearer {TEST_KEY}"}
+
+
+def test_merchants_global_async_auto_paging(api: MockAPI) -> None:
+    rayacash.api_key = TEST_KEY
+    rayacash.async_http_client = api.async_client()
+    queue_three_merchant_pages(api)
+
+    async def collect() -> list[str]:
+        page = await rayacash.Merchant.list_async(status="active")
+        return [merchant.id async for merchant in page.auto_paging_iter()]
+
+    assert asyncio.run(collect()) == ["m1", "m2", "m3", "m4", "m5"]
+    assert [r.url.params.get("status") for r in api.requests] == ["active"] * 3

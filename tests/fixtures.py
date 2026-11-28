@@ -86,6 +86,8 @@ PAYMENT_PENDING: dict[str, Any] = {
     "checkout_url": f"https://raya.cash/payments/{PAYMENT_ID}",
     "return_url": "https://tienda.example.com/pedidos/1042",
     "payer": None,
+    # El id del merchant a cuyo nombre se creó (mch_…), o None: va justo después de payer.
+    "merchant": None,
     "failure_code": None,
     "metadata": {"cliente_id": "8812"},
     "expires_at": "2026-10-25T14:00:00Z",
@@ -112,13 +114,21 @@ PAYMENT_REFUNDED: dict[str, Any] = {
     "refunded_at": "2026-10-24T15:30:00Z",
 }
 
+# El mismo pago como lo serializaba la API antes de sumar merchant: así llega en el reenvío de un
+# evento de entonces, que guardó su body una sola vez.
+PAYMENT_SUCCEEDED_BEFORE_MERCHANTS: dict[str, Any] = {
+    key: value for key, value in PAYMENT_SUCCEEDED.items() if key != "merchant"
+}
+
+# Un evento creado antes de que la API sumara livemode (y merchant, que llegó después): sin
+# livemode en el sobre ni merchant en el pago.
 EVENT_PAYMENT_SUCCEEDED: dict[str, Any] = {
     "id": "evt_4mQ8sT2vX7bN1kR5wZ9cH3jL",
     "object": "event",
     "type": "payment.succeeded",
     "api_version": "2026-10-23",
     "created_at": "2026-10-24T14:12:09Z",
-    "data": {"object": PAYMENT_SUCCEEDED},
+    "data": {"object": PAYMENT_SUCCEEDED_BEFORE_MERCHANTS},
 }
 
 # Vectores fijos de la firma (raya-api webhooks/tests_crypto.py y api.md).

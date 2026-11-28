@@ -91,6 +91,10 @@ class RayaClient:
     ``client.users`` y ``client.connect.orders``. El resto de la API, incluido
     ``client.connect.payouts``, va con tu clave secreta. ``client.oauth.token()`` no necesita clave.
 
+    Para cobrar a nombre de las empresas que son tus clientes, ``client.payments.merchants`` las da
+    de alta (cada una con su descriptor) y ``client.payments.create(..., merchant=…)`` crea el
+    pago con un CVU a nombre de ese descriptor, también con tu clave secreta.
+
     Para verificar la identidad de tus clientes (Identidad), ``client.identity.verifications``, con
     tu clave secreta.
 
