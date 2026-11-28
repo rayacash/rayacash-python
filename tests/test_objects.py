@@ -13,11 +13,14 @@ import rayacash
 from rayacash._object_classes import OBJECT_CLASSES
 from rayacash._raya_object import convert_to_raya_object
 from tests import fixtures_facturador as facturador
+from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
 from tests.fixtures import (
     EVENT_PAYMENT_SUCCEEDED,
     PAYMENT_PENDING,
+    PAYMENT_REFUNDED,
     PAYMENT_SUCCEEDED,
+    PAYMENT_SUCCEEDED_BEFORE_MERCHANTS,
     TRANSFER_INBOUND,
     TRANSFER_LIST,
 )
@@ -936,3 +939,190 @@ def test_event_hydrates_an_invoice(event: dict[str, Any]) -> None:
     assert type(invoice) is rayacash.Invoice
     assert invoice.status == event["type"].rsplit(".", 1)[1]
     assert hydrated.to_dict() == event
+
+
+# --- Merchants: Merchant y el campo merchant del Payment ------------------------------------------
+
+# Las 8 claves de un merchant, en el orden de la API: el mismo objeto en el alta, el GET, la lista
+# y las acciones.
+MERCHANT_KEYS = [
+    "id",
+    "object",
+    "name",
+    "descriptor",
+    "tax_id",
+    "status",
+    "deactivated_by",
+    "created_at",
+]
+# Las del Payment (merchant/public.py, la vista completa: la API, los webhooks y el sandbox), con
+# merchant justo después de payer.
+PAYMENT_KEYS = [
+    "id",
+    "object",
+    "status",
+    "amount",
+    "amount_received",
+    "currency",
+    "description",
+    "external_reference",
+    "bank_transfer",
+    "checkout_url",
+    "return_url",
+    "payer",
+    "merchant",
+    "failure_code",
+    "metadata",
+    "expires_at",
+    "paid_at",
+    "refunded_at",
+    "created_at",
+]
+
+
+def test_merchant_is_registered_by_its_object_name() -> None:
+    assert OBJECT_CLASSES["merchant"] is rayacash.Merchant
+    assert rayacash.Merchant.OBJECT_NAME == "merchant"
+    assert type(convert_to_raya_object({"object": "merchant"})) is rayacash.Merchant
+    assert type(convert_to_raya_object({"object": "merchants"})) is rayacash.RayaObject
+    assert type(convert_to_raya_object({"object": "sub_merchant"})) is rayacash.RayaObject
+
+
+def test_the_merchant_of_a_user_is_still_a_user_merchant() -> None:
+    # user.merchant (el negocio de una cuenta conectada) no trae object: su clase no cambia.
+    user = convert_to_raya_object(USER)
+    assert "object" not in USER["merchant"]
+    assert type(user.merchant) is rayacash.User.Merchant
+    assert rayacash.User.Merchant.__qualname__ == "User.Merchant"
+    assert rayacash.Merchant.__qualname__ == "Merchant"
+
+
+def test_merchant_annotates_the_fields_of_the_api_in_order() -> None:
+    assert fields_of(rayacash.Merchant) == MERCHANT_KEYS
+    for fixture in (
+        merchants.MERCHANT_ACTIVE,
+        merchants.MERCHANT_INACTIVE,
+        merchants.MERCHANT_INACTIVE_BY_RAYA,
+        merchants.MERCHANT_RENAMED,
+        merchants.OTHER_MERCHANT,
+        merchants.SANDBOX_MERCHANT,
+    ):
+        assert list(fixture) == MERCHANT_KEYS
+
+
+def test_merchant_ids_and_tax_ids_of_the_fixtures() -> None:
+    # Ids mch_ con 24 letras o números y CUITs o CUILs de 11 dígitos (de ejemplo: con el dígito
+    # verificador mal a propósito, como en la documentación).
+    for merchant_id in (merchants.MERCHANT_ID, merchants.OTHER_ID, merchants.SANDBOX_MERCHANT_ID):
+        assert re.fullmatch(r"mch_[0-9A-Za-z]{24}", merchant_id)
+    for fixture in (merchants.MERCHANT_ACTIVE, merchants.OTHER_MERCHANT):
+        assert re.fullmatch(r"[0-9]{11}", fixture["tax_id"])
+        digits = [int(digit) for digit in fixture["tax_id"]]
+        total = sum(d * w for d, w in zip(digits[:10], [5, 4, 3, 2, 7, 6, 5, 4, 3, 2]))
+        assert (11 - total % 11) % 11 != digits[10]
+    # El descriptor, en mayúsculas y sin tildes.
+    assert merchants.DESCRIPTOR == "PANADERIA EJEMPLO"
+    assert re.fullmatch(r"[A-Z0-9 .&-]{3,40}", merchants.NEW_DESCRIPTOR)
+
+
+def test_merchant_values_stay_as_raw_json_in_their_order() -> None:
+    merchant = convert_to_raya_object(merchants.MERCHANT_ACTIVE)
+    assert type(merchant) is rayacash.Merchant
+    assert list(merchant) == MERCHANT_KEYS
+    assert merchant.deactivated_by is None
+    assert merchant.to_dict() == merchants.MERCHANT_ACTIVE
+    assert json.loads(json.dumps(merchant)) == merchants.MERCHANT_ACTIVE
+    assert json.loads(str(merchant)) == merchants.MERCHANT_ACTIVE
+    assert repr(merchant).startswith(f"<Merchant merchant id={merchants.MERCHANT_ID} at 0x")
+    inactive = convert_to_raya_object(merchants.MERCHANT_INACTIVE_BY_RAYA)
+    assert (inactive.status, inactive.deactivated_by) == ("inactive", "raya")
+
+
+def test_merchant_methods_are_not_fields() -> None:
+    # modify, deactivate y reactivate son métodos: un campo con ese nombre se lee con [].
+    merchant = convert_to_raya_object({**merchants.MERCHANT_ACTIVE, "deactivate": "valor"})
+    assert callable(merchant.deactivate)
+    assert merchant["deactivate"] == "valor"
+    for method in ("modify", "deactivate", "reactivate"):
+        assert callable(getattr(merchant, method))
+        assert callable(getattr(merchant, f"{method}_async"))
+        assert method not in fields_of(rayacash.Merchant)
+
+
+def test_merchant_update_is_the_one_of_dict() -> None:
+    # Un Merchant es un dict: update es dict.update (cambia el objeto local y no llama a la API).
+    # El de la API es client.payments.merchants.update, y en el estilo global, Merchant.modify.
+    assert rayacash.Merchant.update is dict.update
+    assert "update" not in vars(rayacash.Merchant)
+    merchant = convert_to_raya_object(merchants.MERCHANT_ACTIVE)
+    merchant.update({"descriptor": "OTRO"})
+    assert merchant.descriptor == "OTRO"
+    assert merchants.MERCHANT_ACTIVE["descriptor"] == "PANADERIA EJEMPLO"
+
+
+def test_merchant_unknown_fields_and_values_pass() -> None:
+    data = {
+        **merchants.MERCHANT_ACTIVE,
+        "status": "suspended",
+        "deactivated_by": "compliance",
+        "nuevo_campo": {"a": 1},
+    }
+    merchant = convert_to_raya_object(data)
+    assert (merchant.status, merchant.deactivated_by) == ("suspended", "compliance")
+    assert merchant["nuevo_campo"] == {"a": 1}
+    assert merchant.to_dict() == data
+
+
+def test_merchant_pickle_copy_and_deepcopy() -> None:
+    merchant = convert_to_raya_object(merchants.MERCHANT_INACTIVE)
+    restored = pickle.loads(pickle.dumps(merchant))
+    assert type(restored) is rayacash.Merchant
+    assert restored == merchant
+    assert restored._requestor is None
+    deep = copy.deepcopy(merchant)
+    assert type(deep) is rayacash.Merchant
+    deep["name"] = "otro"
+    assert merchant.name == merchants.NAME
+    assert type(copy.copy(merchant)) is rayacash.Merchant
+
+
+def test_a_page_of_merchants() -> None:
+    page = convert_to_raya_object(merchants.MERCHANT_LIST)
+    assert type(page) is rayacash.ListObject
+    assert [type(merchant) for merchant in page] == [rayacash.Merchant] * 2
+    assert json.loads(json.dumps(page)) == merchants.MERCHANT_LIST
+
+
+def test_payment_annotates_merchant_right_after_payer() -> None:
+    assert fields_of(rayacash.Payment) == PAYMENT_KEYS
+    for fixture in (PAYMENT_PENDING, PAYMENT_SUCCEEDED, PAYMENT_REFUNDED):
+        assert list(fixture) == PAYMENT_KEYS
+    payment = convert_to_raya_object(merchants.PAYMENT_WITH_MERCHANT)
+    assert list(payment) == PAYMENT_KEYS
+    assert payment.merchant == merchants.MERCHANT_ID
+    assert type(payment.merchant) is str  # el id, no un objeto
+    assert convert_to_raya_object(PAYMENT_PENDING).merchant is None
+
+
+def test_a_payment_from_before_merchants_has_no_merchant() -> None:
+    # En el reenvío de un evento de antes de que la API sumara merchant, el pago no lo trae: el SDK
+    # no lo inventa, y payment.get("merchant") lo lee como None.
+    event = rayacash.Event.construct_from(EVENT_PAYMENT_SUCCEEDED)
+    payment = event.data.object
+    assert type(payment) is rayacash.Payment
+    assert "merchant" not in payment
+    assert payment.get("merchant") is None
+    with pytest.raises(AttributeError, match="no tiene el campo 'merchant'"):
+        payment.merchant
+    assert payment.to_dict() == PAYMENT_SUCCEEDED_BEFORE_MERCHANTS
+    assert list(PAYMENT_SUCCEEDED_BEFORE_MERCHANTS) == [k for k in PAYMENT_KEYS if k != "merchant"]
+
+
+def test_event_hydrates_a_payment_with_its_merchant() -> None:
+    event = rayacash.Event.construct_from(merchants.EVENT_PAYMENT_SUCCEEDED_WITH_MERCHANT)
+    assert event.livemode is True
+    payment = event.data.object
+    assert type(payment) is rayacash.Payment
+    assert payment.merchant == merchants.MERCHANT_ID
+    assert payment.get("merchant") == merchants.MERCHANT_ID
+    assert event.to_dict() == merchants.EVENT_PAYMENT_SUCCEEDED_WITH_MERCHANT

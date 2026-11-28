@@ -195,6 +195,11 @@ class Payment(RayaObject):
     checkout_url: str
     return_url: str | None
     payer: Payer | None
+    #: El ``id`` del merchant (``mch_…``) a cuyo nombre creaste el pago, o ``None``. En un evento
+    #: creado antes de que la API sumara este campo (un reintento o un reenvío desde el
+    #: dashboard), el pago no lo trae: leelo con ``payment.get("merchant")`` (``payment.merchant``
+    #: levanta ``AttributeError`` si falta).
+    merchant: str | None
     #: ``amount_mismatch`` si transfirieron de menos; ``None`` si no falló.
     failure_code: Literal["amount_mismatch"] | None
     #: Tus pares clave-valor (un dict común). ``{}`` si no mandaste ninguno.
@@ -220,16 +225,19 @@ class Payment(RayaObject):
         external_reference: str | None = None,
         return_url: str | None = None,
         metadata: Mapping[str, str] | None = None,
+        merchant: str | None = None,
         idempotency_key: str | None = None,
         options: RequestOptions | None = None,
     ) -> Payment:
-        """Crea un pago con un CVU exclusivo. Usá un timeout de al menos 60 s (es el default)."""
+        """Crea un pago con un CVU exclusivo. Usá un timeout de al menos 60 s (es el default).
+        Con ``merchant`` (el ``id`` de uno de tus merchants), a nombre de su descriptor."""
         return _service().create(
             amount=amount,
             description=description,
             external_reference=external_reference,
             return_url=return_url,
             metadata=metadata,
+            merchant=merchant,
             idempotency_key=idempotency_key,
             options=options,
         )
@@ -243,6 +251,7 @@ class Payment(RayaObject):
         external_reference: str | None = None,
         return_url: str | None = None,
         metadata: Mapping[str, str] | None = None,
+        merchant: str | None = None,
         idempotency_key: str | None = None,
         options: RequestOptions | None = None,
     ) -> Payment:
@@ -252,6 +261,7 @@ class Payment(RayaObject):
             external_reference=external_reference,
             return_url=return_url,
             metadata=metadata,
+            merchant=merchant,
             idempotency_key=idempotency_key,
             options=options,
         )

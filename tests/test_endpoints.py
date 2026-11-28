@@ -1,4 +1,4 @@
-"""Los 36 endpoints, en sync y en async: método, ruta, query, body y headers exactos."""
+"""Los 42 endpoints, en sync y en async: método, ruta, query, body y headers exactos."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ import httpx
 import pytest
 
 import rayacash
+from rayacash._merchant_service import MerchantService
 from tests import fixtures_facturador as facturador
+from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
 from tests.fixtures import (
     BALANCE,
@@ -3235,3 +3237,939 @@ def test_invoices_are_not_available_in_the_sandbox_yet(api: MockAPI, call: Calle
         assert info.value.code == "SANDBOX_NOT_SUPPORTED"
         assert api.last.headers["authorization"] == f"Bearer {SANDBOX_KEY}"
     assert len(api.requests) == 3
+
+
+# --- Merchants: payments.merchants.* y el parámetro merchant de payments.create -----------------
+
+MERCHANTS_URL = "https://api.raya.cash/v1/payments/merchants"
+MERCHANT_URL = f"{MERCHANTS_URL}/{merchants.MERCHANT_ID}"
+MERCHANT_ACTIONS = ["deactivate", "reactivate"]
+MERCHANT_PARAMS: dict[str, Any] = {
+    "name": merchants.NAME,
+    "descriptor": merchants.DESCRIPTOR,
+    "tax_id": merchants.TAX_ID,
+}
+API_NOT_ENABLED_MESSAGE = (
+    "La API todavía no está habilitada para tu cuenta. Escribinos a soporte@raya.cash."
+)
+# El banco no respondió: 503 con Retry-After: 120, más de lo que el SDK espera.
+BANK_UNAVAILABLE_MESSAGE = "No pudimos completar la operación. Probá de nuevo en unos minutos."
+
+
+def test_merchants_hang_from_payments(client: rayacash.RayaClient) -> None:
+    # client.payments.merchants, no client.merchants: son los merchants a cuyo nombre cobrás.
+    assert type(client.payments.merchants) is MerchantService
+    assert not hasattr(client, "merchants")
+
+
+def test_merchant_create(client: rayacash.RayaClient, api: MockAPI, call: Caller) -> None:
+    api.add(201, merchants.MERCHANT_ACTIVE)
+    merchant = call(
+        client.payments.merchants,
+        "create",
+        idempotency_key=IDEMPOTENCY_KEY,
+        tax_id=merchants.TAX_ID,
+        descriptor=merchants.DESCRIPTOR,
+        name=merchants.NAME,
+    )
+    assert type(merchant) is rayacash.Merchant
+    assert merchant.object == "merchant"
+    assert merchant.id == merchants.MERCHANT_ID
+    assert (merchant.name, merchant.descriptor, merchant.tax_id) == (
+        merchants.NAME,
+        merchants.DESCRIPTOR,
+        merchants.TAX_ID,
+    )
+    assert (merchant.status, merchant.deactivated_by) == ("active", None)
+    assert merchant.created_at == "2026-11-27T14:00:00Z"
+    request = api.last
+    assert (request.method, str(request.url)) == ("POST", MERCHANTS_URL)
+    # El body va en el orden de la API (name, descriptor, tax_id), no en el de los kwargs.
+    assert request.content == (
+        b'{"name":"Panader\\u00eda Ejemplo","descriptor":"PANADERIA EJEMPLO",'
+        b'"tax_id":"30715986423"}'
+    )
+    assert list(api.last_json().items()) == list(merchants.CREATE_BODY.items())
+    assert request.headers["content-type"] == "application/json"
+    assert request.headers["authorization"] == f"Bearer {TEST_KEY}"
+    assert request.headers["idempotency-key"] == IDEMPOTENCY_KEY
+    assert merchant.last_response is not None
+    assert merchant.last_response.http_status == 201
+    assert merchant.last_response.idempotency_key == IDEMPOTENCY_KEY
+
+
+def test_merchant_create_without_a_key_gets_one_per_call(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Como payments.create: sin idempotency_key, un UUID v4 por llamada (dos altas iguales son dos
+    # altas), el mismo en cada reintento de esa llamada.
+    for _ in range(2):
+        api.add(201, merchants.MERCHANT_ACTIVE)
+        call(client.payments.merchants, "create", **MERCHANT_PARAMS)
+    keys = [request.headers["idempotency-key"] for request in api.requests]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        # Los tres son texto: el SDK frena lo que nunca puede andar y nombra el tipo.
+        (
+            {"name": None},
+            TypeError,
+            r"^name tiene que ser un str: el nombre de tu merchant, de 2 a 120 caracteres, "
+            r"no NoneType\.$",
+        ),
+        ({"name": 1042}, TypeError, r"^name tiene que ser un str: .*, no int\.$"),
+        (
+            {"descriptor": b"PANADERIA EJEMPLO"},
+            TypeError,
+            r"^descriptor tiene que ser un str: el nombre que ve quien paga, de 3 a 40 "
+            r"caracteres, no bytes\.$",
+        ),
+        (
+            {"tax_id": 30715986423},
+            TypeError,
+            r"^tax_id tiene que ser un str: su CUIL o CUIT, 11 dígitos sin guiones, no int\.$",
+        ),
+        # En el orden de la API: name antes que descriptor, y descriptor antes que tax_id.
+        ({"name": 1, "descriptor": 2, "tax_id": 3}, TypeError, r"^name tiene que ser un str"),
+        ({"descriptor": 2, "tax_id": 3}, TypeError, r"^descriptor tiene que ser un str"),
+        # Lo que el alta no recibe: status y deactivated_by los pone la API.
+        ({"status": "inactive"}, TypeError, "status"),
+        ({"external_reference": "comercio-1"}, TypeError, "external_reference"),
+        ({"metadata": {"plan": "pro"}}, TypeError, "metadata"),
+        # Los nombres de Node.js no son de Python.
+        ({"taxId": merchants.TAX_ID}, TypeError, "taxId"),
+        ({"idempotencyKey": "k"}, TypeError, "idempotencyKey"),
+        ({"idempotency_key": "con espacios"}, ValueError, r"^idempotency_key tiene que tener"),
+    ],
+)
+def test_merchant_create_rejects_bad_shapes_before_sending(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    kwargs: dict[str, object],
+    error: type[Exception],
+    message: str,
+) -> None:
+    with pytest.raises(error, match=message):
+        call(client.payments.merchants, "create", **{**MERCHANT_PARAMS, **kwargs})
+    assert api.requests == []
+
+
+def test_merchant_create_needs_the_three_fields(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    service: Any = client.payments.merchants  # llamadas que el type checker ya rechaza
+    for missing in MERCHANT_PARAMS:
+        params = {key: value for key, value in MERCHANT_PARAMS.items() if key != missing}
+        with pytest.raises(TypeError, match=missing):
+            call(service, "create", **params)
+    assert api.requests == []
+
+
+def test_merchant_create_sends_the_descriptor_as_you_pass_it(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # La API lo guarda en mayúsculas y sin tildes: el SDK no repite la regla.
+    api.add(201, merchants.MERCHANT_ACTIVE)
+    merchant = call(
+        client.payments.merchants, "create", **{**MERCHANT_PARAMS, "descriptor": merchants.NAME}
+    )
+    assert api.last_json()["descriptor"] == "Panadería Ejemplo"
+    assert merchant.descriptor == "PANADERIA EJEMPLO"
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        # De 3 a 40 caracteres (letras, números, espacios y . & -), al menos una letra y ningún
+        # número de 6 cifras o más: lo valida la API, con el campo en data.field.
+        ("descriptor", "PA", merchants.DESCRIPTOR_INVALID_MESSAGE),
+        ("descriptor", "PANADERIA 123456", merchants.DESCRIPTOR_INVALID_MESSAGE),
+        ("descriptor", "PANADERIA * EJEMPLO", merchants.DESCRIPTOR_INVALID_MESSAGE),
+        ("descriptor", "PANADERIA DEL BARRIO", merchants.BLOCKED_DESCRIPTOR_MESSAGE),
+        ("name", "P", merchants.NAME_INVALID_MESSAGE),
+        ("name", "Panadería\nEjemplo", merchants.NAME_INVALID_MESSAGE),
+        ("tax_id", "30-71598642-3", merchants.TAX_ID_INVALID_MESSAGE),
+        ("tax_id", "3071598642", merchants.TAX_ID_INVALID_MESSAGE),
+        ("tax_id", "20123456785", merchants.OWN_TAX_ID_MESSAGE),
+    ],
+)
+def test_merchant_create_leaves_the_rest_to_the_api(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    field: str,
+    value: str,
+    message: str,
+) -> None:
+    api.add_error(400, "PARAMETER_INVALID", message, {"field": field})
+    with pytest.raises(rayacash.InvalidRequestError) as info:
+        call(client.payments.merchants, "create", **{**MERCHANT_PARAMS, field: value})
+    assert type(info.value) is rayacash.InvalidRequestError
+    assert info.value.code == "PARAMETER_INVALID"
+    assert info.value.message == message
+    assert info.value.param == field
+    assert api.last_json()[field] == value  # viajó tal cual
+    assert len(api.requests) == 1  # los 4xx no se reintentan
+
+
+def test_merchant_create_with_a_descriptor_the_bank_rejects(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # El banco no aceptó el nombre: el merchant no se crea y no se reintenta (es un 422).
+    message = merchants.ERROR_MESSAGES["DESCRIPTOR_REJECTED"]
+    api.add_error(422, "DESCRIPTOR_REJECTED", message, {"field": "descriptor"})
+    with pytest.raises(rayacash.UnprocessableEntityError) as info:
+        call(client.payments.merchants, "create", **MERCHANT_PARAMS, idempotency_key="alta-1")
+    assert type(info.value) is rayacash.UnprocessableEntityError
+    assert info.value.code == "DESCRIPTOR_REJECTED"
+    assert info.value.http_status == 422
+    assert info.value.message == message
+    assert info.value.data == {"field": "descriptor"}
+    assert info.value.idempotency_key == "alta-1"
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_merchant_create_is_not_retried_when_the_bank_does_not_answer(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # Retry-After: 120, más de 60 s: el SDK no reintenta solo, así un corte del banco nunca son
+    # tres altas. El error trae retry_after y la clave, para reintentar más tarde.
+    api.add_error(503, "BANK_UNAVAILABLE", BANK_UNAVAILABLE_MESSAGE, headers={"Retry-After": "120"})
+    with pytest.raises(rayacash.APIError) as info:
+        call(client.payments.merchants, "create", **MERCHANT_PARAMS, idempotency_key="alta-2")
+    assert type(info.value) is rayacash.APIError
+    assert info.value.code == "BANK_UNAVAILABLE"
+    assert info.value.retry_after == 120
+    assert info.value.idempotency_key == "alta-2"
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_merchant_create_daily_limit_with_a_long_retry_after_is_not_retried(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # El tope diario de altas de tu cuenta: 429 con data.limit y un Retry-After largo (más de
+    # 60 s): el SDK no espera, levanta el error con retry_after.
+    api.add_error(
+        429,
+        "RATE_LIMITED",
+        "Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo.",
+        {"limit": "daily"},
+        headers={"Retry-After": "41000"},
+    )
+    with pytest.raises(rayacash.RateLimitError) as info:
+        call(client.payments.merchants, "create", **MERCHANT_PARAMS)
+    assert info.value.retry_after == 41000
+    assert info.value.data == {"limit": "daily"}
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_merchant_create_daily_limit_with_a_short_retry_after_is_retried_with_the_same_key(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # Como cualquier 429: con un Retry-After de 60 s o menos (la ventana del tope se libera
+    # enseguida), el SDK espera y vuelve a mandar el alta con la misma clave y el mismo body (el
+    # 429 no creó nada).
+    api.add_error(
+        429,
+        "RATE_LIMITED",
+        "Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo.",
+        {"limit": "daily"},
+        headers={"Retry-After": "1"},
+    )
+    api.add(201, merchants.MERCHANT_ACTIVE)
+    merchant = call(client.payments.merchants, "create", **MERCHANT_PARAMS)
+    assert type(merchant) is rayacash.Merchant
+    assert merchant.id == merchants.MERCHANT_ID
+    keys = [request.headers["idempotency-key"] for request in api.requests]
+    assert len(keys) == 2
+    assert len(set(keys)) == 1
+    assert uuid.UUID(keys[0]).version == 4
+    assert len({request.content for request in api.requests}) == 1
+    assert sleeps == [1.0]
+    assert merchant.last_response is not None
+    assert merchant.last_response.idempotency_key == keys[0]
+
+
+def test_merchant_create_retries_with_the_same_key(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # Un 503 TEMPORARILY_UNAVAILABLE (Retry-After: 5) y un corte se reintentan, siempre con la
+    # misma Idempotency-Key y el mismo body: nunca son dos altas.
+    api.add_error(503, "TEMPORARILY_UNAVAILABLE", headers={"Retry-After": "5"})
+    api.fail_with(httpx.ConnectError("cortado"))
+    api.add(201, merchants.MERCHANT_ACTIVE)
+    merchant = call(client.payments.merchants, "create", **MERCHANT_PARAMS)
+    assert merchant.id == merchants.MERCHANT_ID
+    keys = [request.headers["idempotency-key"] for request in api.requests]
+    assert len(keys) == 3
+    assert len(set(keys)) == 1
+    assert len({request.content for request in api.requests}) == 1
+    assert sleeps == [5.0, 1.0]
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "message", "data", "cls"),
+    [
+        # Fuera del piloto de los merchants.
+        (403, "API_NOT_ENABLED", API_NOT_ENABLED_MESSAGE, None, rayacash.PermissionDeniedError),
+        (
+            403,
+            "MERCHANT_NOT_CONFIGURED",
+            "Para crear pagos, primero configurá tu negocio en Configuración › Negocio.",
+            None,
+            rayacash.PermissionDeniedError,
+        ),
+        (
+            400,
+            "PARAMETER_MISSING",
+            "Falta el parámetro tax_id.",
+            {"field": "tax_id"},
+            rayacash.InvalidRequestError,
+        ),
+        # La misma clave con otros datos: es otra alta y lleva otra clave.
+        (
+            409,
+            "IDEMPOTENCY_KEY_REUSED",
+            "Ya usaste esta Idempotency-Key con otros datos. Usá una clave nueva para cada "
+            "operación.",
+            None,
+            rayacash.IdempotencyError,
+        ),
+        # Los merchants apagados: un interruptor, no un corte.
+        (
+            503,
+            "API_UNAVAILABLE",
+            "La API no está disponible en este momento. Probá de nuevo más tarde.",
+            None,
+            rayacash.APIError,
+        ),
+    ],
+)
+def test_merchant_create_errors_are_not_retried(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    sleeps: list[float],
+    status: int,
+    code: str,
+    message: str,
+    data: dict[str, Any] | None,
+    cls: type[rayacash.RayaError],
+) -> None:
+    api.add_error(status, code, message, data)
+    with pytest.raises(cls) as info:
+        call(client.payments.merchants, "create", **MERCHANT_PARAMS, idempotency_key="alta-3")
+    assert type(info.value) is cls
+    assert info.value.code == code
+    assert info.value.message == message
+    assert info.value.data == data
+    assert info.value.idempotency_key == "alta-3"
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_merchant_retrieve(client: rayacash.RayaClient, api: MockAPI, call: Caller) -> None:
+    api.add(200, merchants.MERCHANT_ACTIVE)
+    merchant = call(client.payments.merchants, "retrieve", merchants.MERCHANT_ID)
+    assert type(merchant) is rayacash.Merchant
+    assert merchant.to_dict() == merchants.MERCHANT_ACTIVE
+    request = api.last
+    assert (request.method, str(request.url)) == ("GET", MERCHANT_URL)
+    assert request.content == b""
+    assert "content-type" not in request.headers
+    assert "idempotency-key" not in request.headers
+    assert request.headers["authorization"] == f"Bearer {TEST_KEY}"
+
+
+def test_merchant_not_found(client: rayacash.RayaClient, api: MockAPI, call: Caller) -> None:
+    # Ajeno, inexistente o con un id que no es mch_ y 24 letras o números: el mismo 404, sin data.
+    api.add_error(404, "MERCHANT_NOT_FOUND", merchants.ERROR_MESSAGES["MERCHANT_NOT_FOUND"])
+    with pytest.raises(rayacash.NotFoundError) as info:
+        call(client.payments.merchants, "retrieve", "mch_corto")
+    assert type(info.value) is rayacash.NotFoundError
+    assert info.value.code == "MERCHANT_NOT_FOUND"
+    assert info.value.http_status == 404
+    assert info.value.message == "No encontramos ese merchant."
+    assert info.value.data is None
+    assert info.value.param is None
+    assert api.last.url.path == "/v1/payments/merchants/mch_corto"
+    assert len(api.requests) == 1
+
+
+@pytest.mark.parametrize("method", ["retrieve", "update", *MERCHANT_ACTIONS])
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("", "no puede estar vacío"),
+        ("   ", "no puede estar vacío"),
+        (".", r'no puede ser "\." ni "\.\."'),
+        ("..", r'no puede ser "\." ni "\.\."'),
+    ],
+)
+def test_merchant_ids_fail_before_sending(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    method: str,
+    value: str,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=rf"^merchant_id {message}\.$"):
+        call(client.payments.merchants, method, value)
+    assert api.requests == []
+
+
+def test_merchant_ids_are_strings_and_are_encoded(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    with pytest.raises(TypeError, match=r"^merchant_id tiene que ser un str, no int\.$"):
+        call(client.payments.merchants, "retrieve", 1234)
+    # El Merchant entero tampoco: es un dict, no su id.
+    merchant = rayacash.Merchant.construct_from(merchants.MERCHANT_ACTIVE)
+    with pytest.raises(TypeError, match=r"^merchant_id tiene que ser un str, no Merchant\.$"):
+        call(client.payments.merchants, "deactivate", merchant)
+    assert api.requests == []
+    # Un id sin el formato mch_ no se valida acá: lo responde la API (404). Viaja codificado.
+    api.add(200, merchants.MERCHANT_ACTIVE)
+    call(client.payments.merchants, "retrieve", "../balance")
+    assert api.last.url.raw_path == b"/v1/payments/merchants/..%2Fbalance"
+    api.add(200, merchants.MERCHANT_INACTIVE)
+    call(client.payments.merchants, "deactivate", "mch x")
+    assert api.last.url.raw_path == b"/v1/payments/merchants/mch%20x/deactivate"
+
+
+def test_merchant_list(client: rayacash.RayaClient, api: MockAPI, call: Caller) -> None:
+    api.add(200, merchants.MERCHANT_LIST)
+    page = call(client.payments.merchants, "list", cursor="c1", limit=10, status="active")
+    assert type(page) is rayacash.ListObject
+    assert [type(merchant) for merchant in page] == [rayacash.Merchant] * 2
+    # Del más nuevo al más viejo.
+    assert [merchant.id for merchant in page] == [merchants.MERCHANT_ID, merchants.OTHER_ID]
+    assert page.has_more is False
+    assert page.next_cursor is None
+    request = api.last
+    assert (request.method, request.url.path) == ("GET", "/v1/payments/merchants")
+    # La query exacta, en el orden de la API: status, limit y cursor.
+    assert request.url.query == b"status=active&limit=10&cursor=c1"
+    assert request.content == b""
+    assert "idempotency-key" not in request.headers
+
+
+def test_merchant_list_without_filters(client: rayacash.RayaClient, api: MockAPI) -> None:
+    api.add(200, merchants.MERCHANT_LIST)
+    client.payments.merchants.list()
+    assert str(api.last.url) == MERCHANTS_URL
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        ({"status": True}, TypeError, "^status no puede ser un bool"),
+        ({"status": ["active", "inactive"]}, TypeError, "^status no acepta un list"),
+        ({"limit": 1.5}, TypeError, "^limit no acepta un float"),
+        # Sin filtro por CUIL o CUIT (sería un dato personal en la URL), por nombre ni por fecha.
+        ({"tax_id": merchants.TAX_ID}, TypeError, "tax_id"),
+        ({"name": merchants.NAME}, TypeError, "name"),
+        ({"created_gte": "2026-11-01T00:00:00-03:00"}, TypeError, "created_gte"),
+    ],
+)
+def test_merchant_list_rejects_bad_filters_before_sending(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    kwargs: dict[str, object],
+    error: type[Exception],
+    message: str,
+) -> None:
+    with pytest.raises(error, match=message):
+        call(client.payments.merchants, "list", **kwargs)
+    assert api.requests == []
+
+
+def test_merchant_list_leaves_the_status_to_the_api(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Solo active o inactive: otro valor viaja y responde la API.
+    api.add_error(400, "PARAMETER_INVALID", merchants.STATUS_INVALID_MESSAGE, {"field": "status"})
+    service: Any = client.payments.merchants  # un status que el type checker ya rechaza
+    with pytest.raises(rayacash.InvalidRequestError) as info:
+        call(service, "list", status="pending")
+    assert info.value.param == "status"
+    assert info.value.message == merchants.STATUS_INVALID_MESSAGE
+    assert api.last.url.query == b"status=pending"
+
+
+def test_merchant_update(client: rayacash.RayaClient, api: MockAPI, call: Caller) -> None:
+    api.add(200, merchants.MERCHANT_RENAMED)
+    merchant = call(
+        client.payments.merchants,
+        "update",
+        merchants.MERCHANT_ID,
+        descriptor=merchants.NEW_DESCRIPTOR,
+    )
+    assert type(merchant) is rayacash.Merchant
+    assert (merchant.id, merchant.descriptor) == (merchants.MERCHANT_ID, merchants.NEW_DESCRIPTOR)
+    request = api.last
+    assert (request.method, str(request.url)) == ("POST", MERCHANT_URL)
+    # Solo lo que cambia.
+    assert request.content == b'{"descriptor":"PANADERIA EJEMPLO CENTRO"}'
+    assert request.headers["content-type"] == "application/json"
+    key = request.headers["idempotency-key"]
+    assert uuid.UUID(key).version == 4
+    assert merchant.last_response is not None
+    assert merchant.last_response.idempotency_key == key
+    assert merchant.last_response.http_status == 200
+
+
+def test_merchant_update_sends_the_body_in_the_order_of_the_api(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    api.add(200, {**merchants.MERCHANT_RENAMED, "name": "Panadería Ejemplo Centro"})
+    merchant = call(
+        client.payments.merchants,
+        "update",
+        merchants.MERCHANT_ID,
+        idempotency_key="cambio-1",
+        descriptor=merchants.NEW_DESCRIPTOR,
+        name="Panadería Ejemplo Centro",
+    )
+    assert merchant.name == "Panadería Ejemplo Centro"
+    assert list(api.last_json().items()) == [
+        ("name", "Panadería Ejemplo Centro"),
+        ("descriptor", merchants.NEW_DESCRIPTOR),
+    ]
+    assert api.last.headers["idempotency-key"] == "cambio-1"
+
+
+def test_merchant_update_without_changes_sends_an_empty_object(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Sin name ni descriptor (o en None), no cambia nada: la API devuelve el merchant como está.
+    api.add(200, merchants.MERCHANT_ACTIVE)
+    merchant = call(client.payments.merchants, "update", merchants.MERCHANT_ID)
+    assert merchant.to_dict() == merchants.MERCHANT_ACTIVE
+    assert api.last.content == b"{}"
+    assert api.last.headers["content-type"] == "application/json"
+    api.add(200, merchants.MERCHANT_ACTIVE)
+    call(client.payments.merchants, "update", merchants.MERCHANT_ID, name=None, descriptor=None)
+    assert api.last.content == b"{}"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        ({"name": 1042}, TypeError, r"^name tiene que ser un str: .*, no int\.$"),
+        (
+            {"descriptor": ["PANADERIA"]},
+            TypeError,
+            r"^descriptor tiene que ser un str: .*, no list\.$",
+        ),
+        ({"name": 1, "descriptor": 2}, TypeError, r"^name tiene que ser un str"),
+        # El CUIL o CUIT no se cambia, y el estado va con deactivate y reactivate.
+        ({"tax_id": merchants.TAX_ID}, TypeError, "tax_id"),
+        ({"status": "inactive"}, TypeError, "status"),
+        ({"idempotency_key": ""}, ValueError, r"^idempotency_key tiene que tener"),
+    ],
+)
+def test_merchant_update_rejects_bad_shapes_before_sending(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    kwargs: dict[str, object],
+    error: type[Exception],
+    message: str,
+) -> None:
+    with pytest.raises(error, match=message):
+        call(client.payments.merchants, "update", merchants.MERCHANT_ID, **kwargs)
+    assert api.requests == []
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "data", "cls", "headers"),
+    [
+        # Inactive no se actualiza, tampoco si lo desactivamos nosotros.
+        (
+            409,
+            "MERCHANT_STATUS_CONFLICT",
+            {"status": "inactive", "deactivated_by": "account"},
+            rayacash.ConflictError,
+            None,
+        ),
+        (
+            409,
+            "MERCHANT_STATUS_CONFLICT",
+            {"status": "inactive", "deactivated_by": "raya"},
+            rayacash.ConflictError,
+            None,
+        ),
+        # Un descriptor nuevo que el banco no acepta, o un banco que no responde: no cambia nada.
+        (
+            422,
+            "DESCRIPTOR_REJECTED",
+            {"field": "descriptor"},
+            rayacash.UnprocessableEntityError,
+            None,
+        ),
+        (503, "BANK_UNAVAILABLE", None, rayacash.APIError, {"Retry-After": "120"}),
+        (404, "MERCHANT_NOT_FOUND", None, rayacash.NotFoundError, None),
+    ],
+)
+def test_merchant_update_errors_are_not_retried(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    sleeps: list[float],
+    status: int,
+    code: str,
+    data: dict[str, Any] | None,
+    cls: type[rayacash.RayaError],
+    headers: dict[str, str] | None,
+) -> None:
+    message = merchants.ERROR_MESSAGES.get(code, BANK_UNAVAILABLE_MESSAGE)
+    api.add_error(status, code, message, data, headers=headers)
+    with pytest.raises(cls) as info:
+        call(
+            client.payments.merchants,
+            "update",
+            merchants.MERCHANT_ID,
+            descriptor=merchants.NEW_DESCRIPTOR,
+            idempotency_key="cambio-2",
+        )
+    assert type(info.value) is cls  # un 409 de estos no es un IdempotencyError
+    assert info.value.code == code
+    assert info.value.message == message
+    assert info.value.data == data
+    assert info.value.idempotency_key == "cambio-2"
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+@pytest.mark.parametrize("action", MERCHANT_ACTIONS)
+def test_merchant_actions(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, action: str
+) -> None:
+    api.add(200, merchants.MERCHANT_INACTIVE)
+    merchant = call(client.payments.merchants, action, merchants.MERCHANT_ID)
+    assert type(merchant) is rayacash.Merchant
+    request = api.last
+    assert (request.method, str(request.url)) == ("POST", f"{MERCHANT_URL}/{action}")
+    assert request.content == b""  # las acciones van sin body
+    assert "content-type" not in request.headers
+    assert request.headers["content-length"] == "0"
+    assert request.headers["authorization"] == f"Bearer {TEST_KEY}"
+    key = request.headers["idempotency-key"]
+    assert uuid.UUID(key).version == 4
+    assert merchant.last_response is not None
+    assert merchant.last_response.idempotency_key == key
+
+
+@pytest.mark.parametrize("action", MERCHANT_ACTIONS)
+def test_merchant_actions_with_your_key(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, action: str
+) -> None:
+    api.add(200, merchants.MERCHANT_ACTIVE)
+    merchant = call(
+        client.payments.merchants, action, merchants.MERCHANT_ID, idempotency_key=f"{action}-1"
+    )
+    assert api.last.headers["idempotency-key"] == f"{action}-1"
+    assert merchant.last_response is not None
+    assert merchant.last_response.idempotency_key == f"{action}-1"
+    with pytest.raises(ValueError, match=r"^idempotency_key tiene que tener de 1 a 255"):
+        call(
+            client.payments.merchants,
+            action,
+            merchants.MERCHANT_ID,
+            idempotency_key="con espacios",
+        )
+    # Sin body: no hay parámetros para mandar.
+    with pytest.raises(TypeError, match="reason"):
+        call(client.payments.merchants, action, merchants.MERCHANT_ID, reason="cierre")
+    assert len(api.requests) == 1
+
+
+def test_merchant_deactivate_and_reactivate(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    api.add(200, merchants.MERCHANT_INACTIVE)
+    inactive = call(client.payments.merchants, "deactivate", merchants.MERCHANT_ID)
+    assert (inactive.status, inactive.deactivated_by) == ("inactive", "account")
+    # Repetirla no cambia nada: lo devuelve igual.
+    api.add(200, merchants.MERCHANT_INACTIVE)
+    again = call(client.payments.merchants, "deactivate", merchants.MERCHANT_ID)
+    assert again.to_dict() == inactive.to_dict()
+    api.add(200, merchants.MERCHANT_ACTIVE)
+    active = call(client.payments.merchants, "reactivate", merchants.MERCHANT_ID)
+    assert (active.status, active.deactivated_by) == ("active", None)
+    path = f"/v1/payments/merchants/{merchants.MERCHANT_ID}"
+    assert [request.url.path for request in api.requests] == [
+        f"{path}/deactivate",
+        f"{path}/deactivate",
+        f"{path}/reactivate",
+    ]
+
+
+def test_merchant_reactivate_after_raya_deactivated_it_is_a_conflict(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # Uno que desactivamos nosotros no se reactiva: 409 con su estado.
+    data = {"status": "inactive", "deactivated_by": "raya"}
+    api.add_error(
+        409,
+        "MERCHANT_STATUS_CONFLICT",
+        merchants.ERROR_MESSAGES["MERCHANT_STATUS_CONFLICT"],
+        data,
+    )
+    with pytest.raises(rayacash.ConflictError) as info:
+        call(client.payments.merchants, "reactivate", merchants.MERCHANT_ID, idempotency_key="r-1")
+    assert type(info.value) is rayacash.ConflictError  # no es un IdempotencyError
+    assert info.value.code == "MERCHANT_STATUS_CONFLICT"
+    assert info.value.data == data
+    assert info.value.idempotency_key == "r-1"
+    assert len(api.requests) == 1  # no se reintenta
+    assert sleeps == []
+
+
+def test_merchant_gets_take_no_idempotency_key(client: rayacash.RayaClient, api: MockAPI) -> None:
+    service: Any = client.payments.merchants  # llamadas que el type checker ya rechaza
+    with pytest.raises(TypeError, match="idempotency_key"):
+        service.retrieve(merchants.MERCHANT_ID, idempotency_key="k")
+    with pytest.raises(TypeError, match="idempotency_key"):
+        service.list(idempotency_key="k")
+    assert api.requests == []
+
+
+def test_merchant_each_post_without_a_key_gets_its_own(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    api.add(201, merchants.MERCHANT_ACTIVE)
+    call(client.payments.merchants, "create", **MERCHANT_PARAMS)
+    api.add(200, merchants.MERCHANT_RENAMED)
+    call(
+        client.payments.merchants,
+        "update",
+        merchants.MERCHANT_ID,
+        descriptor=merchants.NEW_DESCRIPTOR,
+    )
+    for action in MERCHANT_ACTIONS:
+        api.add(200, merchants.MERCHANT_ACTIVE)
+        call(client.payments.merchants, action, merchants.MERCHANT_ID)
+    keys = [request.headers["idempotency-key"] for request in api.requests]
+    assert len(set(keys)) == 4
+    assert all(uuid.UUID(key).version == 4 for key in keys)
+
+
+def test_merchant_options_per_call(
+    client: rayacash.RayaClient, api: MockAPI, sleeps: list[float]
+) -> None:
+    api.add_error(503, "TEMPORARILY_UNAVAILABLE", headers={"Retry-After": "5"})
+    with pytest.raises(rayacash.APIError) as info:
+        client.payments.merchants.retrieve(
+            merchants.MERCHANT_ID,
+            options={"api_key": OTHER_KEY, "timeout": 10, "max_network_retries": 0},
+        )
+    assert info.value.code == "TEMPORARILY_UNAVAILABLE"
+    assert api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    assert api.last.extensions["timeout"]["read"] == 10.0
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_payment_create_with_a_merchant(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    api.add(201, merchants.PAYMENT_WITH_MERCHANT)
+    payment = call(
+        client.payments,
+        "create",
+        merchant=merchants.MERCHANT_ID,
+        metadata={"cliente_id": "8812"},
+        amount=15000,
+    )
+    assert type(payment) is rayacash.Payment
+    assert payment.merchant == merchants.MERCHANT_ID
+    assert payment.get("merchant") == merchants.MERCHANT_ID
+    request = api.last
+    assert (request.method, request.url.path) == ("POST", "/v1/payments")
+    # merchant va último, después de metadata: el orden de la API.
+    assert request.content == (
+        b'{"amount":15000,"metadata":{"cliente_id":"8812"},'
+        b'"merchant":"mch_8fK2nQ4xLz7Rb1Tv9Wc3Yd5H"}'
+    )
+    assert uuid.UUID(request.headers["idempotency-key"]).version == 4
+
+
+def test_payment_create_with_every_param_and_a_merchant(
+    client: rayacash.RayaClient, api: MockAPI
+) -> None:
+    api.add(201, merchants.PAYMENT_WITH_MERCHANT)
+    client.payments.create(
+        merchant=merchants.MERCHANT_ID,
+        metadata={"cliente_id": "8812"},
+        return_url="https://tienda.example.com/pedidos/1042",
+        external_reference="pedido-1042",
+        description="Pedido #1042",
+        amount=15000,
+    )
+    assert list(api.last_json()) == [
+        "amount",
+        "description",
+        "external_reference",
+        "return_url",
+        "metadata",
+        "merchant",
+    ]
+
+
+def test_payment_create_without_a_merchant_does_not_send_it(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Sin merchant (o en None), el body es el de siempre: la API no lo recibe.
+    api.add(201, PAYMENT_PENDING)
+    payment = call(client.payments, "create", amount=15000, merchant=None)
+    assert api.last.content == b'{"amount":15000}'
+    assert payment.merchant is None
+
+
+@pytest.mark.parametrize(
+    ("value", "type_name"),
+    [(1042, "int"), ({"id": merchants.MERCHANT_ID}, "dict"), (b"mch_x", "bytes")],
+)
+def test_payment_create_rejects_a_merchant_that_is_not_an_id(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, value: object, type_name: str
+) -> None:
+    with pytest.raises(
+        TypeError,
+        match=(
+            r"^merchant tiene que ser un str: el id de uno de tus merchants \(mch_…\), "
+            rf"no {type_name}\.$"
+        ),
+    ):
+        call(client.payments, "create", amount=15000, merchant=value)
+    assert api.requests == []
+
+
+def test_payment_create_with_the_merchant_instead_of_its_id(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # El error más común: el Merchant entero (un dict) en vez de su id.
+    merchant = rayacash.Merchant.construct_from(merchants.MERCHANT_ACTIVE)
+    with pytest.raises(TypeError, match=r"\(mch_…\), no Merchant\.$"):
+        call(client.payments, "create", amount=15000, merchant=merchant)
+    assert api.requests == []
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "message", "data", "cls"),
+    [
+        # Un id que no es mch_ y 24 letras o números: lo valida la API.
+        (
+            400,
+            "PARAMETER_INVALID",
+            merchants.MERCHANT_PARAM_INVALID_MESSAGE,
+            {"field": "merchant"},
+            rayacash.InvalidRequestError,
+        ),
+        # Uno que no es de tu cuenta, como el de un sandbox con la clave real.
+        (
+            404,
+            "MERCHANT_NOT_FOUND",
+            merchants.ERROR_MESSAGES["MERCHANT_NOT_FOUND"],
+            {"field": "merchant"},
+            rayacash.NotFoundError,
+        ),
+        # Desactivado: los pagos nuevos a su nombre no van.
+        (
+            409,
+            "MERCHANT_STATUS_CONFLICT",
+            merchants.ERROR_MESSAGES["MERCHANT_STATUS_CONFLICT"],
+            {"status": "inactive", "deactivated_by": "account"},
+            rayacash.ConflictError,
+        ),
+        # Mandaste merchant y tu cuenta todavía no tiene merchants.
+        (403, "API_NOT_ENABLED", API_NOT_ENABLED_MESSAGE, None, rayacash.PermissionDeniedError),
+    ],
+)
+def test_payment_create_with_a_merchant_errors_are_not_retried(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    sleeps: list[float],
+    status: int,
+    code: str,
+    message: str,
+    data: dict[str, Any] | None,
+    cls: type[rayacash.RayaError],
+) -> None:
+    api.add_error(status, code, message, data)
+    with pytest.raises(cls) as info:
+        call(
+            client.payments,
+            "create",
+            amount=15000,
+            merchant="mch_corto",
+            idempotency_key="pago-1",
+        )
+    assert type(info.value) is cls
+    assert info.value.code == code
+    assert info.value.message == message
+    assert info.value.data == data
+    assert info.value.idempotency_key == "pago-1"
+    if isinstance(info.value, rayacash.InvalidRequestError):
+        assert info.value.param == "merchant"
+    assert api.last_json()["merchant"] == "mch_corto"
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_merchants_work_in_the_sandbox(api: MockAPI, call: Caller) -> None:
+    # Con la clave de prueba, la misma API: el merchant queda active al instante (sin el banco) y
+    # un pago a su nombre usa el CVU y el alias de prueba de siempre.
+    client = api.client(SANDBOX_KEY)
+    api.add(201, merchants.SANDBOX_MERCHANT)
+    merchant = call(client.payments.merchants, "create", **MERCHANT_PARAMS)
+    assert (merchant.id, merchant.status) == (merchants.SANDBOX_MERCHANT_ID, "active")
+    assert api.last.headers["authorization"] == f"Bearer {SANDBOX_KEY}"
+    assert uuid.UUID(api.last.headers["idempotency-key"]).version == 4
+    api.add(201, merchants.SANDBOX_PAYMENT_WITH_MERCHANT)
+    payment = call(client.payments, "create", amount=2500, merchant=merchant.id)
+    assert payment.merchant == merchants.SANDBOX_MERCHANT_ID
+    assert payment.bank_transfer.cvu.startswith("00000002")
+    assert payment.bank_transfer.alias == "sandbox.no.transferir"
+    assert api.last_json() == {"amount": 2500, "merchant": merchants.SANDBOX_MERCHANT_ID}
+    inactive = {**merchants.SANDBOX_MERCHANT, "status": "inactive", "deactivated_by": "account"}
+    for method, args, kwargs, fixture in (
+        ("retrieve", (merchant.id,), {}, merchants.SANDBOX_MERCHANT),
+        ("list", (), {"status": "active"}, {**merchants.MERCHANT_LIST, "data": [merchant]}),
+        ("update", (merchant.id,), {"descriptor": merchants.NEW_DESCRIPTOR}, merchant),
+        ("deactivate", (merchant.id,), {}, inactive),
+        ("reactivate", (merchant.id,), {}, merchants.SANDBOX_MERCHANT),
+    ):
+        api.add(200, fixture)
+        call(client.payments.merchants, method, *args, **kwargs)
+        assert api.last.headers["authorization"] == f"Bearer {SANDBOX_KEY}"
+    assert len(api.requests) == 7
+
+
+def test_a_sandbox_merchant_does_not_exist_with_the_real_key(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Al pasar a producción: los mch_ del sandbox no existen en tu cuenta real.
+    api.add_error(
+        404,
+        "MERCHANT_NOT_FOUND",
+        merchants.ERROR_MESSAGES["MERCHANT_NOT_FOUND"],
+        {"field": "merchant"},
+    )
+    with pytest.raises(rayacash.NotFoundError) as info:
+        call(client.payments, "create", amount=15000, merchant=merchants.SANDBOX_MERCHANT_ID)
+    assert info.value.code == "MERCHANT_NOT_FOUND"
+    assert info.value.param == "merchant"
+    assert api.last.headers["authorization"] == f"Bearer {TEST_KEY}"

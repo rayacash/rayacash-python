@@ -362,6 +362,149 @@ def test_the_readme_covers_the_facturador() -> None:
     assert not re.search(r"\$\s?\d|\bARS\s?\d|\bUSD\s?\d", section)
 
 
+RESTRICTED_KEY_ERROR_CODES = ("API_KEY_IP_NOT_ALLOWED", "API_KEY_DESTINATION_NOT_ALLOWED")
+
+
+def test_the_readme_covers_restricted_keys() -> None:
+    # Los 2 códigos de las claves restringidas, en la tabla de errores y en «Seguridad», con la IP
+    # que vio la API en error.data["ip"]; las claves de prueba nunca son restringidas.
+    errors = README[README.index("## Errores\n") : README.index("## Webhooks\n")]
+    security = README[
+        README.index("\n## Seguridad\n") : README.index("\n## Versionado y compatibilidad\n")
+    ]
+    for code in RESTRICTED_KEY_ERROR_CODES:
+        assert f"`{code}`" in errors, code
+        assert code in security, code
+    assert '`error.data["ip"]`' in errors
+    assert '`error.data["ip"]`' in security
+    # Sin una IP confiable, data viene en None: un handler que hace error.data["ip"] sin mirarlo
+    # levanta TypeError.
+    null_data = "`error.data` es `None` si no pudimos determinarla"
+    assert null_data in errors
+    assert null_data in security
+    assert "Las claves de prueba nunca son restringidas." in security
+    # Una IP compartida (VPN, WARP sin IP dedicada) no protege: cualquiera sale por ella.
+    shared_ip = "No cargues la IP de una VPN ni de un servicio que la comparte con otros usuarios"
+    assert shared_ip in security
+
+
+MERCHANT_ERROR_CODES = ("MERCHANT_NOT_FOUND", "MERCHANT_STATUS_CONFLICT", "DESCRIPTOR_REJECTED")
+
+
+def test_the_readme_covers_merchants() -> None:
+    # Va entre «Paginación» y «Raya Connect» (son pagos: client.payments.merchants), con su entrada
+    # en el índice y en «Antes de empezar».
+    contents = README[README.index("## Contenido\n") : README.index("## Antes de empezar\n")]
+    assert (
+        "- [Paginación](#paginación)\n- [Merchants](#merchants)\n- [Raya Connect](#raya-connect)\n"
+    ) in contents
+    assert (
+        README.index("\n## Paginación\n")
+        < README.index("\n## Merchants\n")
+        < README.index("\n## Raya Connect\n")
+    )
+    before = README[README.index("## Antes de empezar\n") : README.index("## Instalación\n")]
+    assert "Ver [Merchants](#merchants)." in before
+    section = README[README.index("## Merchants\n") : README.index("## Raya Connect\n")]
+    assert "https://raya.cash/api/payments/merchants" in section
+    assert "`client.payments.merchants` existe desde la 1.5.0." in section
+    # El flujo, en orden: alta → cobrar a su nombre → consultar y listar → cambiar el descriptor →
+    # desactivar y reactivar.
+    flow = [
+        "payments.merchants.create(",
+        "merchant=merchant.id",
+        "payments.merchants.retrieve(",
+        "payments.merchants.list(",
+        "payments.merchants.update(",
+        "payments.merchants.deactivate(",
+        "payments.merchants.reactivate(",
+    ]
+    positions = [section.index(step) for step in flow]
+    assert positions == sorted(positions)
+    for step in flow:
+        assert any(step in block for block in BLOCKS), step
+    # La tabla con los 6 métodos y sus firmas.
+    for row in (
+        "| `client.payments.merchants.create(*, name, descriptor, tax_id, idempotency_key=None, "
+        "options=None)` | `POST /v1/payments/merchants` |",
+        "| `client.payments.merchants.retrieve(merchant_id, *, options=None)` | "
+        "`GET /v1/payments/merchants/:id` |",
+        "| `client.payments.merchants.list(*, status=None, limit=None, cursor=None, options=None)` "
+        "| `GET /v1/payments/merchants` |",
+        "| `client.payments.merchants.update(merchant_id, *, name=None, descriptor=None, "
+        "idempotency_key=None, options=None)` | `POST /v1/payments/merchants/:id` |",
+        "| `client.payments.merchants.deactivate(merchant_id, *, idempotency_key=None, "
+        "options=None)` | `POST /v1/payments/merchants/:id/deactivate` |",
+        "| `client.payments.merchants.reactivate(merchant_id, *, idempotency_key=None, "
+        "options=None)` | `POST /v1/payments/merchants/:id/reactivate` |",
+    ):
+        assert row in section, row
+    # Lo que tiene que saber quien integra: el descriptor es lo que ve quien paga, la verificación
+    # con el banco tarda, el piloto, el estilo global con modify (un Merchant es un dict) y que
+    # Payment.merchant se lee con get.
+    for text in (
+        "el nombre que ve quien paga en su banco o billetera y en la página de pago",
+        "el CUIT del CVU no es el del merchant ni el tuyo",
+        "La plata se acredita en tu cuenta",
+        "hasta ~45 s",
+        "hasta ~40 s",
+        'code == "API_NOT_ENABLED"',
+        "`rayacash.Merchant.modify(merchant_id, ...)`",
+        "nunca `update`",
+        "`dict.update`",
+        'payment.get("merchant")',
+        '`error.data["limit"] == "daily"`',
+        "`error.retry_after`",
+        "también funciona en el [sandbox](#sandbox)",
+        "dato personal",
+        "Developers › Logs",
+    ):
+        assert text in section, text
+    # Los códigos, en la sección y en la tabla de errores.
+    errors = README[README.index("## Errores\n") : README.index("## Webhooks\n")]
+    for code in MERCHANT_ERROR_CODES:
+        assert f"`{code}`" in section, code
+        assert f"`{code}`" in errors, code
+    # Payment.merchant en los webhooks, idempotencia, el timeout, el sandbox y «Seguridad».
+    webhooks = README[README.index("## Webhooks\n") : README.index("## Sandbox\n")]
+    assert 'leelo con `payment.get("merchant")`' in webhooks
+    idempotency = README[
+        README.index("## Idempotencia\n") : README.index("## Reintentos y timeouts\n")
+    ]
+    assert "(`payments.merchants.create`, `update`, `deactivate` y `reactivate`)" in idempotency
+    retries = README[README.index("## Reintentos y timeouts\n") : README.index("## Paginación\n")]
+    assert "crear un merchant o cambiar su descriptor, hasta 45 s" in retries
+    sandbox = README[
+        README.index("\n## Sandbox\n") : README.index("\n## Tests de tu integración\n")
+    ]
+    for text in (
+        "**Merchants.**",
+        "Nosotros nunca desactivamos un merchant de un sandbox.",
+        "los `mch_…` del sandbox no existen en tu cuenta real",
+        'code == "MERCHANT_NOT_FOUND"',
+    ):
+        assert text in sandbox, text
+    security = README[
+        README.index("\n## Seguridad\n") : README.index("\n## Versionado y compatibilidad\n")
+    ]
+    assert "**El CUIL o CUIT de tus merchants también puede ser un dato personal**" in security
+    global_style = README[README.index("## Estilo global\n") : README.index("## Async\n")]
+    assert "`rayacash.Merchant.create/retrieve/list/modify/deactivate/reactivate(...)`" in (
+        global_style
+    )
+    # Los ejemplos: el alta con su clave y el CUIT como texto; el pago con el id, no el Merchant.
+    create = next(block for block in BLOCKS if "payments.merchants.create(" in block)
+    assert 'tax_id="30715986423"' in create
+    assert "idempotency_key=" in create
+    payment = next(block for block in BLOCKS if "merchant=merchant.id" in block)
+    assert "merchant=merchant)" not in payment
+    # Nunca la entidad que emite los CVUs, cómo los guardamos ni los interruptores: son internos.
+    for word in ("PHILIDOR", "Coinag", "pool", "interruptor", "piloto de"):
+        assert word.lower() not in section.lower(), word
+    # Sin precios.
+    assert not re.search(r"\$\s?\d|\bARS\s?\d|\bUSD\s?\d", section)
+
+
 def test_the_readme_covers_the_sandbox() -> None:
     # «Sandbox» va después de «Webhooks», condicionada a que la cuenta lo tenga: las guías para IA
     # salen de este README y el sandbox puede no estar abierto para todas las cuentas.

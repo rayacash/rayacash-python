@@ -13,6 +13,7 @@ import pytest
 import rayacash
 from rayacash._requestor import HTTPClientManager
 from tests import fixtures_facturador as facturador
+from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
 from tests.fixtures import (
     BALANCE,
@@ -825,5 +826,229 @@ def test_invoice_without_any_key(api: MockAPI, call: Caller) -> None:
     ):
         with pytest.raises(rayacash.AuthenticationError) as info:
             call(rayacash.Invoice, method, *args, **kwargs)
+        assert info.value.code == "API_KEY_MISSING"
+    assert api.requests == []
+
+
+# --- Merchants: rayacash.Merchant y Payment.create(merchant=...), con la clave secreta ----------
+
+MERCHANT_PATH = f"/v1/payments/merchants/{merchants.MERCHANT_ID}"
+MERCHANT_ACTIONS = ["deactivate", "reactivate"]
+
+
+def test_merchant_endpoints(global_api: MockAPI, call: Caller) -> None:
+    api = global_api
+    api.add(201, merchants.MERCHANT_ACTIVE)
+    merchant = call(
+        rayacash.Merchant,
+        "create",
+        tax_id=merchants.TAX_ID,
+        descriptor=merchants.DESCRIPTOR,
+        name=merchants.NAME,
+        idempotency_key="alta-1",
+    )
+    assert type(merchant) is rayacash.Merchant
+    assert (api.last.method, api.last.url.path) == ("POST", "/v1/payments/merchants")
+    assert list(json.loads(api.last.content).items()) == list(merchants.CREATE_BODY.items())
+    assert api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+    assert api.last.headers["idempotency-key"] == "alta-1"
+
+    api.add(200, merchants.MERCHANT_ACTIVE)
+    assert call(rayacash.Merchant, "retrieve", merchants.MERCHANT_ID).status == "active"
+    assert (api.last.method, api.last.url.path) == ("GET", MERCHANT_PATH)
+
+    api.add(200, merchants.MERCHANT_LIST)
+    page = call(rayacash.Merchant, "list", status="active", limit=2)
+    assert type(page) is rayacash.ListObject
+    assert [type(item) for item in page] == [rayacash.Merchant] * 2
+    assert dict(api.last.url.params) == {"status": "active", "limit": "2"}
+
+    # update en la clase es dict.update: el de la API es modify.
+    api.add(200, merchants.MERCHANT_RENAMED)
+    renamed = call(
+        rayacash.Merchant,
+        "modify",
+        merchants.MERCHANT_ID,
+        descriptor=merchants.NEW_DESCRIPTOR,
+        idempotency_key="cambio-1",
+    )
+    assert renamed.descriptor == merchants.NEW_DESCRIPTOR
+    assert (api.last.method, api.last.url.path) == ("POST", MERCHANT_PATH)
+    assert api.last.content == b'{"descriptor":"PANADERIA EJEMPLO CENTRO"}'
+    assert api.last.headers["idempotency-key"] == "cambio-1"
+
+    for action in MERCHANT_ACTIONS:
+        api.add(200, merchants.MERCHANT_INACTIVE)
+        result = call(rayacash.Merchant, action, merchants.MERCHANT_ID, idempotency_key=action)
+        assert type(result) is rayacash.Merchant
+        assert (api.last.method, api.last.url.path) == ("POST", f"{MERCHANT_PATH}/{action}")
+        assert api.last.content == b""
+        assert api.last.headers["idempotency-key"] == action
+
+
+def test_merchant_static_forms_without_a_key(global_api: MockAPI, call: Caller) -> None:
+    # Sin idempotency_key, un UUID v4 por llamada, como en el cliente.
+    global_api.add(200, merchants.MERCHANT_ACTIVE)
+    call(rayacash.Merchant, "modify", merchants.MERCHANT_ID, name="Panadería Ejemplo Centro")
+    assert json.loads(global_api.last.content) == {"name": "Panadería Ejemplo Centro"}
+    for action in MERCHANT_ACTIONS:
+        global_api.add(200, merchants.MERCHANT_ACTIVE)
+        call(rayacash.Merchant, action, merchants.MERCHANT_ID)
+    keys = [request.headers["idempotency-key"] for request in global_api.requests]
+    assert len(set(keys)) == 3
+    assert all(uuid.UUID(key).version == 4 for key in keys)
+
+
+def test_merchant_create_in_the_global_style_checks_the_same_shapes(
+    global_api: MockAPI, call: Caller
+) -> None:
+    merchant: Any = rayacash.Merchant  # llamadas que el type checker ya rechaza
+    with pytest.raises(TypeError, match="tax_id"):
+        call(merchant, "create", name=merchants.NAME, descriptor=merchants.DESCRIPTOR)
+    with pytest.raises(TypeError, match=r"^tax_id tiene que ser un str: .*, no int\.$"):
+        call(
+            merchant,
+            "create",
+            name=merchants.NAME,
+            descriptor=merchants.DESCRIPTOR,
+            tax_id=30715986423,
+        )
+    with pytest.raises(TypeError, match=r"^descriptor tiene que ser un str"):
+        call(merchant, "modify", merchants.MERCHANT_ID, descriptor=1)
+    with pytest.raises(TypeError, match="tax_id"):
+        call(merchant, "modify", merchants.MERCHANT_ID, tax_id=merchants.TAX_ID)
+    assert global_api.requests == []
+
+
+@pytest.mark.parametrize("action", MERCHANT_ACTIONS)
+def test_merchant_instance_actions(global_api: MockAPI, call: Caller, action: str) -> None:
+    global_api.add(200, merchants.MERCHANT_ACTIVE)
+    merchant = rayacash.Merchant.retrieve(merchants.MERCHANT_ID)
+    global_api.add(200, merchants.MERCHANT_INACTIVE)
+    result = call(merchant, action)
+    assert type(result) is rayacash.Merchant
+    assert result.status == "inactive"
+    assert merchant.status == "active"  # devuelve un merchant nuevo, no muta el original
+    assert global_api.last.method == "POST"
+    assert global_api.last.url.path == f"{MERCHANT_PATH}/{action}"
+    assert global_api.last.content == b""
+    assert global_api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+    assert uuid.UUID(global_api.last.headers["idempotency-key"]).version == 4
+
+
+def test_merchant_instance_modify(global_api: MockAPI, call: Caller) -> None:
+    global_api.add(200, merchants.MERCHANT_ACTIVE)
+    merchant = rayacash.Merchant.retrieve(merchants.MERCHANT_ID)
+    global_api.add(200, merchants.MERCHANT_RENAMED)
+    renamed = call(merchant, "modify", descriptor=merchants.NEW_DESCRIPTOR, idempotency_key="c-1")
+    assert type(renamed) is rayacash.Merchant
+    assert renamed.descriptor == merchants.NEW_DESCRIPTOR
+    assert merchant.descriptor == merchants.DESCRIPTOR  # no muta el original
+    assert (global_api.last.method, global_api.last.url.path) == ("POST", MERCHANT_PATH)
+    assert global_api.last.content == b'{"descriptor":"PANADERIA EJEMPLO CENTRO"}'
+    assert global_api.last.headers["idempotency-key"] == "c-1"
+
+
+def test_merchant_instance_methods_use_the_client_it_came_from(
+    global_api: MockAPI, call: Caller
+) -> None:
+    other_api = MockAPI()
+    client = other_api.client(OTHER_KEY)
+    other_api.add(200, merchants.MERCHANT_ACTIVE)
+    merchant = client.payments.merchants.retrieve(merchants.MERCHANT_ID)
+    other_api.add(200, merchants.MERCHANT_INACTIVE)
+    call(merchant, "deactivate", idempotency_key="d-1")
+    assert other_api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    assert other_api.last.headers["idempotency-key"] == "d-1"
+    other_api.add(200, merchants.MERCHANT_RENAMED)
+    call(merchant, "modify", descriptor=merchants.NEW_DESCRIPTOR)
+    assert other_api.last.url.path == MERCHANT_PATH
+    assert other_api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    # También los de una página: cada merchant recuerda el RayaClient del que vino.
+    other_api.add(200, merchants.MERCHANT_LIST)
+    page = client.payments.merchants.list()
+    other_api.add(200, merchants.OTHER_MERCHANT)
+    call(page.data[1], "reactivate")
+    assert other_api.last.url.path == f"/v1/payments/merchants/{merchants.OTHER_ID}/reactivate"
+    assert other_api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    assert global_api.requests == []
+
+
+@pytest.mark.parametrize(
+    ("method", "verb"),
+    [("modify", "actualizar"), ("deactivate", "desactivar"), ("reactivate", "reactivar")],
+)
+def test_merchant_instance_methods_need_an_id(call: Caller, method: str, verb: str) -> None:
+    merchant = rayacash.Merchant.construct_from({"object": "merchant"})
+    with pytest.raises(ValueError, match=rf"^Este Merchant no tiene id: no se puede {verb}\.$"):
+        call(merchant, method)
+
+
+def test_merchant_update_on_the_class_is_not_the_api(global_api: MockAPI) -> None:
+    # Merchant es un dict: Merchant.update es dict.update y nunca llama a la API.
+    merchant: Any = rayacash.Merchant
+    with pytest.raises(TypeError):
+        merchant.update(merchants.MERCHANT_ID, name="otro")
+    assert global_api.requests == []
+
+
+def test_payment_create_with_a_merchant_in_the_global_style(
+    global_api: MockAPI, call: Caller
+) -> None:
+    global_api.add(201, merchants.PAYMENT_WITH_MERCHANT)
+    payment = call(rayacash.Payment, "create", amount=15000, merchant=merchants.MERCHANT_ID)
+    assert payment.merchant == merchants.MERCHANT_ID
+    assert json.loads(global_api.last.content) == {
+        "amount": 15000,
+        "merchant": merchants.MERCHANT_ID,
+    }
+    # El Merchant entero en vez de su id: TypeError sin mandar nada, como en el cliente.
+    merchant = rayacash.Merchant.construct_from(merchants.MERCHANT_ACTIVE)
+    with pytest.raises(TypeError, match=r"\(mch_…\), no Merchant\.$"):
+        call(rayacash.Payment, "create", amount=15000, merchant=merchant)
+    assert len(global_api.requests) == 1
+
+
+def test_merchant_events_from_construct_event(global_api: MockAPI) -> None:
+    # Un payment.succeeded de un pago a nombre de un merchant, firmado: el pago trae su id y, con
+    # él, el merchant se consulta con la configuración global.
+    body = json.dumps(merchants.EVENT_PAYMENT_SUCCEEDED_WITH_MERCHANT)
+    header = rayacash.WebhookSignature.generate_header(body, WEBHOOK_SECRET)
+    event = rayacash.Webhook.construct_event(body, header, WEBHOOK_SECRET)
+    payment = event.data.object
+    assert isinstance(payment, rayacash.Payment)
+    merchant_id = payment.get("merchant")
+    assert merchant_id == merchants.MERCHANT_ID
+    global_api.add(200, merchants.MERCHANT_ACTIVE)
+    assert rayacash.Merchant.retrieve(merchant_id).descriptor == merchants.DESCRIPTOR
+    assert global_api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+
+
+def test_merchant_with_a_key_per_call(api: MockAPI, call: Caller) -> None:
+    rayacash.http_client = api.sync_client()
+    rayacash.async_http_client = api.async_client()
+    api.add(200, merchants.MERCHANT_ACTIVE)
+    call(rayacash.Merchant, "retrieve", merchants.MERCHANT_ID, options={"api_key": OTHER_KEY})
+    assert api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+
+
+def test_merchant_without_any_key(api: MockAPI, call: Caller) -> None:
+    rayacash.http_client = api.sync_client()
+    rayacash.async_http_client = api.async_client()
+    params = {
+        "name": merchants.NAME,
+        "descriptor": merchants.DESCRIPTOR,
+        "tax_id": merchants.TAX_ID,
+    }
+    for method, args, kwargs in (
+        ("create", (), params),
+        ("retrieve", (merchants.MERCHANT_ID,), {}),
+        ("list", (), {}),
+        ("modify", (merchants.MERCHANT_ID,), {"name": "x"}),
+        ("deactivate", (merchants.MERCHANT_ID,), {}),
+        ("reactivate", (merchants.MERCHANT_ID,), {}),
+    ):
+        with pytest.raises(rayacash.AuthenticationError) as info:
+            call(rayacash.Merchant, method, *args, **kwargs)
         assert info.value.code == "API_KEY_MISSING"
     assert api.requests == []

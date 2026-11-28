@@ -15,6 +15,8 @@ from typing_extensions import Literal, assert_type
 import rayacash
 from rayacash._identity_verification_service import IdentityService, IdentityVerificationService
 from rayacash._invoice_service import InvoiceService
+from rayacash._merchant_service import MerchantService
+from rayacash._payment_service import PaymentService
 from rayacash._psp_service import (
     PspBalanceService,
     PspCustomerService,
@@ -46,7 +48,11 @@ def client_style(client: rayacash.RayaClient) -> None:
     assert_type(payment, rayacash.Payment)
     assert_type(payment.bank_transfer.alias, Optional[str])
     assert_type(payment.payer, Optional[rayacash.Payment.Payer])
+    # El id del merchant (o None). Puede faltar en un evento viejo: por eso la doc dice get().
+    assert_type(payment.merchant, Optional[str])
     assert_type(payment.metadata, dict[str, str])
+    assert_type(client.payments.create(amount=1, merchant="mch_x"), rayacash.Payment)
+    assert_type(client.payments.create(amount=1, merchant=None), rayacash.Payment)
     assert_type(client.payments.retrieve("id"), rayacash.Payment)
     assert_type(client.payments.refund("id", idempotency_key="r"), rayacash.Payment)
     assert_type(client.raw_request("get", "/v1/balance"), rayacash.RayaObject)
@@ -707,6 +713,136 @@ async def facturador_calls_that_do_not_type(client: rayacash.RayaClient) -> None
     invoices.list(dni="12345678")  # type: ignore[call-arg]
     await invoices.create_async(dni="12345678", amount=1)  # type: ignore[call-arg]
     rayacash.Invoice.create(dni="12345678", amount=15000)  # type: ignore[call-arg]
+
+
+def merchants_style(client: rayacash.RayaClient, payment: rayacash.Payment) -> None:
+    # El servicio cuelga de client.payments y tiene nombre, aunque (como los demás) no se exporta.
+    assert_type(client.payments, PaymentService)
+    assert_type(client.payments.merchants, MerchantService)
+
+    merchant = client.payments.merchants.create(
+        name="Panadería Ejemplo",
+        descriptor="PANADERIA EJEMPLO",
+        tax_id="30715986423",
+        idempotency_key="k",
+    )
+    assert_type(merchant, rayacash.Merchant)
+    assert_type(merchant.id, str)
+    assert_type(merchant.object, Literal["merchant"])
+    assert_type(merchant.name, str)
+    assert_type(merchant.descriptor, str)
+    assert_type(merchant.tax_id, str)
+    assert_type(merchant.status, rayacash.MerchantStatus)
+    assert_type(merchant.status, Literal["active", "inactive"])
+    assert_type(merchant.deactivated_by, Optional[rayacash.MerchantDeactivatedBy])
+    assert_type(merchant.deactivated_by, Optional[Literal["account", "raya"]])
+    assert_type(merchant.created_at, str)
+
+    merchants = client.payments.merchants
+    assert_type(merchants.create(name="x", descriptor="y", tax_id="z"), rayacash.Merchant)
+    assert_type(merchants.retrieve("mch_x"), rayacash.Merchant)
+    assert_type(merchants.retrieve("mch_x", options={"timeout": 10}), rayacash.Merchant)
+    page = merchants.list(status="active", limit=100, cursor="c")
+    assert_type(page, rayacash.ListObject[rayacash.Merchant])
+    assert_type(page.data, list[rayacash.Merchant])
+    for item in page.auto_paging_iter():
+        assert_type(item, rayacash.Merchant)
+    assert_type(merchants.list(), rayacash.ListObject[rayacash.Merchant])
+    assert_type(merchants.update("mch_x", descriptor="OTRO"), rayacash.Merchant)
+    assert_type(merchants.update("mch_x", name="x", idempotency_key="u"), rayacash.Merchant)
+    assert_type(merchants.update("mch_x"), rayacash.Merchant)
+    assert_type(merchants.deactivate("mch_x"), rayacash.Merchant)
+    assert_type(merchants.reactivate("mch_x", idempotency_key="r"), rayacash.Merchant)
+
+    # Desde un merchant, con el RayaClient del que vino. update es el de dict: el de la API es
+    # modify.
+    assert_type(merchant.modify(name="x"), rayacash.Merchant)
+    assert_type(merchant.modify(descriptor="OTRO", idempotency_key="m"), rayacash.Merchant)
+    assert_type(merchant.deactivate(), rayacash.Merchant)
+    assert_type(merchant.reactivate(idempotency_key="r"), rayacash.Merchant)
+    assert_type(merchant.update({"name": "x"}), None)
+
+    # Cobrar a su nombre: merchant es el id, y el Payment lo trae (o None).
+    created = client.payments.create(amount=15000, merchant=merchant.id)
+    assert_type(created.merchant, Optional[str])
+    assert_type(payment.merchant, Optional[str])
+
+
+async def merchants_async_style(client: rayacash.RayaClient, merchant: rayacash.Merchant) -> None:
+    merchants = client.payments.merchants
+    assert_type(
+        await merchants.create_async(name="x", descriptor="y", tax_id="z", idempotency_key="k"),
+        rayacash.Merchant,
+    )
+    assert_type(await merchants.retrieve_async("mch_x"), rayacash.Merchant)
+    page = await merchants.list_async(status="inactive")
+    assert_type(page, rayacash.ListObject[rayacash.Merchant])
+    async for item in page.auto_paging_iter():
+        assert_type(item, rayacash.Merchant)
+    assert_type(await page.next_page_async(), rayacash.ListObject[rayacash.Merchant])
+    assert_type(await merchants.update_async("mch_x", name="x"), rayacash.Merchant)
+    assert_type(await merchants.deactivate_async("mch_x"), rayacash.Merchant)
+    assert_type(await merchants.reactivate_async("mch_x"), rayacash.Merchant)
+    assert_type(await merchant.modify_async(descriptor="OTRO"), rayacash.Merchant)
+    assert_type(await merchant.deactivate_async(idempotency_key="d"), rayacash.Merchant)
+    assert_type(await merchant.reactivate_async(), rayacash.Merchant)
+    payment = await client.payments.create_async(amount=1, merchant="mch_x")
+    assert_type(payment.merchant, Optional[str])
+
+
+def merchants_global_style() -> None:
+    merchant = rayacash.Merchant.create(name="x", descriptor="y", tax_id="z")
+    assert_type(merchant, rayacash.Merchant)
+    assert_type(rayacash.Merchant.retrieve("mch_x"), rayacash.Merchant)
+    assert_type(
+        rayacash.Merchant.list(status="active", limit=10), rayacash.ListObject[rayacash.Merchant]
+    )
+    assert_type(rayacash.Merchant.modify("mch_x", descriptor="OTRO"), rayacash.Merchant)
+    assert_type(rayacash.Merchant.modify("mch_x", name="x", idempotency_key="m"), rayacash.Merchant)
+    assert_type(rayacash.Merchant.deactivate("mch_x"), rayacash.Merchant)
+    assert_type(rayacash.Merchant.reactivate("mch_x", idempotency_key="r"), rayacash.Merchant)
+    assert_type(merchant.deactivate(), rayacash.Merchant)
+    assert_type(rayacash.Merchant.construct_from({"object": "merchant"}), rayacash.Merchant)
+    assert_type(rayacash.Payment.create(amount=1, merchant="mch_x"), rayacash.Payment)
+
+
+async def merchants_global_async_style() -> None:
+    merchant = rayacash.Merchant
+    assert_type(
+        await merchant.create_async(name="x", descriptor="y", tax_id="z"), rayacash.Merchant
+    )
+    assert_type(await merchant.retrieve_async("mch_x"), rayacash.Merchant)
+    assert_type(await merchant.list_async(), rayacash.ListObject[rayacash.Merchant])
+    assert_type(await merchant.modify_async("mch_x", name="x"), rayacash.Merchant)
+    assert_type(await merchant.deactivate_async("mch_x"), rayacash.Merchant)
+    assert_type(await merchant.reactivate_async("mch_x"), rayacash.Merchant)
+    assert_type(await rayacash.Payment.create_async(amount=1, merchant="mch_x"), rayacash.Payment)
+
+
+async def merchants_calls_that_do_not_type(
+    client: rayacash.RayaClient, merchant: rayacash.Merchant
+) -> None:
+    # Lo que nunca puede andar no tipa: un alta sin sus tres campos o con uno que no es un str, un
+    # estado que no existe, lo que no se actualiza (tax_id, status), parámetros en las acciones,
+    # el Merchant en vez de su id y el update de dict usado como el de la API. mypy exige que cada
+    # ignore haga falta (warn_unused_ignores, de --strict).
+    merchants = client.payments.merchants
+    merchants.create(name="x", descriptor="y")  # type: ignore[call-arg]
+    merchants.create(name="x", descriptor="y", tax_id=30715986423)  # type: ignore[arg-type]
+    merchants.create(name="x", descriptor="y", tax_id="z", status="active")  # type: ignore[call-arg]
+    merchants.list(status="pending")  # type: ignore[arg-type]
+    merchants.list(tax_id="30715986423")  # type: ignore[call-arg]
+    merchants.update("mch_x", tax_id="30715986423")  # type: ignore[call-arg]
+    merchants.update("mch_x", status="inactive")  # type: ignore[call-arg]
+    merchants.deactivate("mch_x", reason="cierre")  # type: ignore[call-arg]
+    merchants.retrieve("mch_x", idempotency_key="k")  # type: ignore[call-arg]
+    await merchants.create_async(name="x", tax_id="z")  # type: ignore[call-arg]
+    client.payments.create(amount=1, merchant=merchant)  # type: ignore[arg-type]
+    client.payments.create(amount=1, merchant=1042)  # type: ignore[arg-type]
+    rayacash.Merchant.create(name="x", descriptor="y")  # type: ignore[call-arg]
+    rayacash.Merchant.modify("mch_x", tax_id="z")  # type: ignore[call-arg]
+    merchant.modify("mch_x")  # type: ignore[call-arg]
+    rayacash.Merchant.update("mch_x", name="x")  # type: ignore[arg-type]
 
 
 def sandbox_style(client: rayacash.RayaClient, event: rayacash.Event) -> None:

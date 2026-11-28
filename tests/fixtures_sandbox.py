@@ -37,6 +37,7 @@ SANDBOX_PAYMENT_PENDING: dict[str, Any] = {
     "checkout_url": f"https://raya.cash/sandbox/pay/{SANDBOX_PAYMENT_ID}",
     "return_url": None,
     "payer": None,
+    "merchant": None,
     "failure_code": None,
     "metadata": {},
     "expires_at": "2026-11-12T14:42:33Z",
