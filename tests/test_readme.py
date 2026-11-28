@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests import fixtures_facturador as facturador
+from tests import fixtures_merchants as merchants
 
 ROOT = Path(__file__).resolve().parent.parent
 README = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -503,6 +504,33 @@ def test_the_readme_covers_merchants() -> None:
         assert word.lower() not in section.lower(), word
     # Sin precios.
     assert not re.search(r"\$\s?\d|\bARS\s?\d|\bUSD\s?\d", section)
+
+
+# Lo que lee quien integra los merchants, además de su sección del README.
+MERCHANT_SOURCES = (
+    "src/rayacash/_merchant.py",
+    "src/rayacash/_merchant_service.py",
+    "examples/cobrar_con_merchants.py",
+)
+
+
+def test_the_merchants_docs_never_name_the_bank() -> None:
+    # El descriptor lo verificamos nosotros: el banco solo aparece donde quien paga ve el nombre
+    # («su banco o billetera»), y DESCRIPTOR_REJECTED se cita con el mensaje literal de la API.
+    section = README[README.index("## Merchants\n") : README.index("## Raya Connect\n")]
+    texts = {"README.md#merchants": section}
+    texts.update({path: (ROOT / path).read_text(encoding="utf-8") for path in MERCHANT_SOURCES})
+    for name, text in texts.items():
+        assert "banco" not in text.lower().replace("su banco o billetera", ""), name
+    message = merchants.ERROR_MESSAGES["DESCRIPTOR_REJECTED"]
+    assert f'print("{message}")' in section
+    assert f"«{message}»" in texts["examples/cobrar_con_merchants.py"]
+    errors = README[README.index("## Errores\n") : README.index("## Webhooks\n")]
+    assert "`DESCRIPTOR_REJECTED`: no aceptamos el descriptor del merchant" in errors
+    sandbox = README[
+        README.index("\n## Sandbox\n") : README.index("\n## Tests de tu integración\n")
+    ]
+    assert "igual que en tu cuenta real, pero sin verificar el descriptor" in sandbox
 
 
 def test_the_readme_covers_the_sandbox() -> None:
