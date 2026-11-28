@@ -116,7 +116,7 @@ ERROR_MESSAGES = {
     "MERCHANT_STATUS_CONFLICT": (
         "El merchant no está en un estado que permita esta operación. Revisá su status."
     ),
-    "DESCRIPTOR_REJECTED": "El banco no aceptó el descriptor. Probá con otro.",
+    "DESCRIPTOR_REJECTED": "No aceptamos ese descriptor. Probá con otro.",
 }
 
 # Los 400 PARAMETER_INVALID de los parámetros (data.field), literales de la API: el SDK no repite

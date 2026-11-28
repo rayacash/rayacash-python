@@ -1,7 +1,7 @@
 """Cobrar a nombre de tus merchants: darlos de alta, cobrar a su nombre, listarlos y desactivarlos.
 
-Necesita los merchants habilitados en tu cuenta (están en piloto: si no, API_NOT_ENABLED).
-ATENCIÓN: con una clave real, «crear» verifica el descriptor con el banco y da de alta el merchant,
+Necesita los merchants habilitados en tu cuenta (si no, API_NOT_ENABLED).
+ATENCIÓN: con una clave real, «crear» verifica el descriptor y da de alta el merchant,
 y «cobrar» crea un pago real que reserva un CVU hasta que vence. Para probar sin mover plata, usá
 la clave secreta de prueba de un sandbox (raya_sk_test_…).
 
@@ -25,7 +25,7 @@ import rayacash
 
 def create(client: rayacash.RayaClient, name: str, descriptor: str, tax_id: str) -> None:
     # En tu sistema: generá la clave, guardala con tu comercio ANTES de llamar y reusala si
-    # reintentás. Verificar el descriptor con el banco puede tardar hasta ~45 s.
+    # reintentás. Verificar el descriptor puede tardar hasta ~45 s.
     key = str(uuid.uuid4())
     try:
         merchant = client.payments.merchants.create(
@@ -36,13 +36,14 @@ def create(client: rayacash.RayaClient, name: str, descriptor: str, tax_id: str)
         print(f"No se pudo crear: {error.message} ({error.param})")
         return
     except rayacash.UnprocessableEntityError as error:
-        # DESCRIPTOR_REJECTED: el banco no aceptó el descriptor. Probá con otro.
+        # DESCRIPTOR_REJECTED: «No aceptamos ese descriptor. Probá con otro.»
         print(f"No se creó ({error.code}): {error.message}")
         return
     except rayacash.APIError as error:
         if error.code != "BANK_UNAVAILABLE":
             raise
-        # El banco no respondió: no se creó nada. El SDK no espera error.retry_after (es largo).
+        # No pudimos verificar el descriptor: no se creó nada. El SDK no espera
+        # error.retry_after (es largo).
         print(f"No se creó: probá de nuevo en {error.retry_after} s.")
         return
 

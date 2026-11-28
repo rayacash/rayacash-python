@@ -92,15 +92,14 @@ class MerchantService:
     ) -> Merchant:
         """Da de alta un merchant (``POST /v1/payments/merchants``).
 
-        Antes de crearlo verificamos el descriptor con el banco, así que puede tardar hasta ~45 s
-        (el timeout por defecto es de 65 s): responde ``201`` con el merchant ``active``. Si el
-        banco no acepta el descriptor, no se crea: ``UnprocessableEntityError`` con
-        ``code == "DESCRIPTOR_REJECTED"`` (``error.data["field"] == "descriptor"``): probá con
-        otro. Si el banco no responde, tampoco se crea: ``APIError`` con
-        ``code == "BANK_UNAVAILABLE"`` y ``error.retry_after``, que el SDK no espera (es de más de
-        60 s). Reintentar más tarde, también con la misma ``idempotency_key``, es un intento nuevo
-        con el banco. Si llegaste al tope diario de altas, ``RateLimitError`` con
-        ``error.data["limit"] == "daily"`` y ``error.retry_after``.
+        Antes de crearlo verificamos el descriptor, así que puede tardar hasta ~45 s (el timeout
+        por defecto es de 65 s): responde ``201`` con el merchant ``active``. Si no aceptamos el
+        descriptor, no se crea: ``UnprocessableEntityError`` con ``code == "DESCRIPTOR_REJECTED"``
+        (``error.data["field"] == "descriptor"``): probá con otro. Si no pudimos verificar el
+        descriptor, tampoco se crea: ``APIError`` con ``code == "BANK_UNAVAILABLE"`` y
+        ``error.retry_after``, que el SDK no espera (es de más de 60 s). Reintentar más tarde,
+        también con la misma ``idempotency_key``, es un intento nuevo. Si llegaste al tope diario
+        de altas, ``RateLimitError`` con ``error.data["limit"] == "daily"`` y ``error.retry_after``.
 
         :param name: El nombre de la empresa: de 2 a 120 caracteres, en una línea. Quien paga ve
             el descriptor, no el nombre.
@@ -219,7 +218,7 @@ class MerchantService:
         """Cambia el nombre o el descriptor de un merchant (``POST /v1/payments/merchants/:id``).
 
         Mandá solo lo que cambia: lo que no pasás queda igual y, si no cambia nada, lo devuelve
-        como está. Un descriptor nuevo lo verificamos con el banco, como al crearlo (hasta ~45 s;
+        como está. Un descriptor nuevo lo verificamos, como al crearlo (hasta ~45 s;
         ``DESCRIPTOR_REJECTED`` o ``BANK_UNAVAILABLE``, y entonces no cambia nada, tampoco
         ``name``). Los pagos nuevos salen con el descriptor nuevo y los que ya creaste conservan su
         CVU. Un merchant ``inactive`` no se puede actualizar: ``ConflictError`` con

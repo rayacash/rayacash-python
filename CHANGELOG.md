@@ -2,6 +2,10 @@
 
 Los cambios de cada versión de `rayacash` publicada en [PyPI](https://pypi.org/project/rayacash/). Sigue [semver](https://semver.org/lang/es/): los cambios incompatibles solo llegan en una versión mayor (`2.0.0`), y los anotamos acá.
 
+## 1.5.1
+
+Docs: la documentación de los merchants dice que el descriptor lo verificamos nosotros. El mensaje de `DESCRIPTOR_REJECTED` es ahora «No aceptamos ese descriptor. Probá con otro.». Sin cambios de código ni de contrato.
+
 ## 1.5.0
 
 Merchants: cobrá a nombre de las empresas que son tus clientes. Cada merchant tiene su descriptor, el nombre que ve quien paga en su banco o billetera y en la página de pago, y un pago que creás con `merchant` sale con un CVU a nombre de ese descriptor; la plata se acredita en tu cuenta, como la de cualquier pago. Está en piloto (si tu cuenta todavía no lo tiene, responde `API_NOT_ENABLED`) y también funciona en el sandbox.
