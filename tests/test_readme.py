@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import re
 from pathlib import Path
 
 import pytest
 
+import rayacash
+from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
 
@@ -63,8 +66,41 @@ def test_the_readme_covers_raya_connect() -> None:
     assert any("connect.payouts.list(" in block for block in BLOCKS)
     # Los payouts van con la clave secreta, a diferencia de users y connect.orders.
     assert "Los payouts **van con tu clave secreta**" in README
+    assert "`PAYOUTS_NOT_ACTIVATED`" in README
     assert "`PAYOUT_ORIGIN_UNAVAILABLE`" in README
     assert "`PAYOUT_NOT_FOUND`" in README
+
+
+def test_the_readme_covers_the_payouts_activation() -> None:
+    # PAYOUTS_NOT_ACTIVATED en «Antes de empezar», en Raya Connect (antes de
+    # PAYOUT_ORIGIN_UNAVAILABLE: la API mira primero la activación) y en «Errores».
+    transferencias = "[Transferencias](https://raya.cash/dashboard/connect/payouts)"
+    before = README[README.index("## Antes de empezar\n") : README.index("## Instalación\n")]
+    start = "7. **Para enviar payouts a tus vendedores:**"
+    item = next(line for line in before.split("\n") if line.startswith(start))
+    assert transferencias in item
+    assert "hasta que la aprobemos, crear un payout da `PAYOUTS_NOT_ACTIVATED`" in item
+    assert "`PAYOUT_ORIGIN_UNAVAILABLE`" in item
+    connect = README[README.index("## Raya Connect\n") : README.index("## Identidad\n")]
+    not_activated = connect.index('`code == "PAYOUTS_NOT_ACTIVATED"`')
+    assert not_activated < connect.index("`PAYOUT_ORIGIN_UNAVAILABLE`")
+    bullet = next(line for line in connect.split("\n") if "PAYOUTS_NOT_ACTIVATED" in line)
+    for text in (transferencias, "no se descuenta nada", "`retrieve` y `list` funcionan"):
+        assert text in bullet, text
+    # En «Errores», en la fila del 403: entre los códigos y en «Qué hacer».
+    errors = README[README.index("## Errores\n") : README.index("## Webhooks\n")]
+    row = next(
+        line for line in errors.split("\n") if line.startswith("| `PermissionDeniedError` | 403 | ")
+    )
+    cells = row.split(" | ")
+    assert "`PAYOUTS_NOT_ACTIVATED`" in cells[2].split(", ")
+    assert (
+        "`PAYOUTS_NOT_ACTIVATED`: activá los payouts desde Negocios › Connect › Transferencias"
+        in cells[3]
+    )
+    # Sin porcentajes ni el banco: la comisión y el origen no son parte de la activación.
+    for text in (item, bullet):
+        assert not re.search(r"\d\s?%|banco", text, flags=re.IGNORECASE), text
 
 
 def test_the_readme_uses_the_new_names_and_one_line_for_1_1_0() -> None:
@@ -389,24 +425,79 @@ def test_the_readme_covers_restricted_keys() -> None:
     assert shared_ip in security
 
 
+def test_the_readme_covers_the_account_destination_rule() -> None:
+    # ACCOUNT_DESTINATION_NOT_ALLOWED: la marca de la cuenta (la pone Raya), con cualquier clave y
+    # rotarla no la cambia. En la fila del 403 de «Errores», justo después del de la clave, y en
+    # «Seguridad».
+    errors = README[README.index("## Errores\n") : README.index("## Webhooks\n")]
+    row = next(
+        line for line in errors.split("\n") if line.startswith("| `PermissionDeniedError` | 403 | ")
+    )
+    cells = row.split(" | ")
+    codes = cells[2].split(", ")
+    assert "`ACCOUNT_DESTINATION_NOT_ALLOWED`" in codes
+    assert codes.index("`ACCOUNT_DESTINATION_NOT_ALLOWED`") == (
+        codes.index("`API_KEY_DESTINATION_NOT_ALLOWED`") + 1
+    )
+    assert (
+        "`ACCOUNT_DESTINATION_NOT_ALLOWED`: tu cuenta solo puede transferir a cuentas del mismo "
+        "titular, con cualquier clave" in cells[3]
+    )
+    security = README[
+        README.index("\n## Seguridad\n") : README.index("\n## Versionado y compatibilidad\n")
+    ]
+    assert '`code == "ACCOUNT_DESTINATION_NOT_ALLOWED"`' in security
+    assert "rotarla no lo cambia" in security
+
+
+def test_the_readme_covers_the_transfers_access() -> None:
+    # TRANSFERS_NOT_ENABLED: crear transferencias viene deshabilitado en todas las cuentas y lo
+    # habilita Raya, a pedido por soporte@raya.cash (consultar y listar no cambia). En «Antes de
+    # empezar» y en la fila del 403 de «Errores», justo después de PAYOUTS_NOT_ACTIVATED, como en
+    # el catálogo.
+    before = README[README.index("## Antes de empezar\n") : README.index("## Instalación\n")]
+    item = next(line for line in before.split("\n") if "`TRANSFERS_NOT_ENABLED`" in line)
+    assert re.match(r"\d+\. \*\*Para enviar transferencias desde tu saldo:\*\*", item), item
+    for text in (
+        "vienen deshabilitadas",
+        "escribinos a soporte@raya.cash para habilitarlas",
+        "`transfers.create` da `TRANSFERS_NOT_ENABLED`",
+        "Consultar y listar tus transferencias funciona igual.",
+    ):
+        assert text in item, text
+    errors = README[README.index("## Errores\n") : README.index("## Webhooks\n")]
+    row = next(
+        line for line in errors.split("\n") if line.startswith("| `PermissionDeniedError` | 403 | ")
+    )
+    cells = row.split(" | ")
+    codes = cells[2].split(", ")
+    assert "`TRANSFERS_NOT_ENABLED`" in codes
+    assert codes.index("`TRANSFERS_NOT_ENABLED`") == codes.index("`PAYOUTS_NOT_ACTIVATED`") + 1
+    assert (
+        "`TRANSFERS_NOT_ENABLED`: escribinos a soporte@raya.cash para habilitar las transferencias "
+        "por API en tu cuenta" in cells[3]
+    )
+
+
 MERCHANT_ERROR_CODES = ("MERCHANT_NOT_FOUND", "MERCHANT_STATUS_CONFLICT", "DESCRIPTOR_REJECTED")
 
 
 def test_the_readme_covers_merchants() -> None:
-    # Va entre «Paginación» y «Raya Connect» (son pagos: client.payments.merchants), con su entrada
-    # en el índice y en «Antes de empezar».
+    # Va entre «Paginación» y «Cuentas dedicadas» (son pagos: client.payments.merchants), con su
+    # entrada en el índice y en «Antes de empezar».
     contents = README[README.index("## Contenido\n") : README.index("## Antes de empezar\n")]
     assert (
-        "- [Paginación](#paginación)\n- [Merchants](#merchants)\n- [Raya Connect](#raya-connect)\n"
+        "- [Paginación](#paginación)\n- [Merchants](#merchants)\n"
+        "- [Cuentas dedicadas](#cuentas-dedicadas)\n"
     ) in contents
     assert (
         README.index("\n## Paginación\n")
         < README.index("\n## Merchants\n")
-        < README.index("\n## Raya Connect\n")
+        < README.index("\n## Cuentas dedicadas\n")
     )
     before = README[README.index("## Antes de empezar\n") : README.index("## Instalación\n")]
     assert "Ver [Merchants](#merchants)." in before
-    section = README[README.index("## Merchants\n") : README.index("## Raya Connect\n")]
+    section = README[README.index("## Merchants\n") : README.index("## Cuentas dedicadas\n")]
     assert "https://raya.cash/api/payments/merchants" in section
     assert "`client.payments.merchants` existe desde la 1.5.0." in section
     # El flujo, en orden: alta → cobrar a su nombre → consultar y listar → cambiar el descriptor →
@@ -517,7 +608,7 @@ MERCHANT_SOURCES = (
 def test_the_merchants_docs_never_name_the_bank() -> None:
     # El descriptor lo verificamos nosotros: el banco solo aparece donde quien paga ve el nombre
     # («su banco o billetera»), y DESCRIPTOR_REJECTED se cita con el mensaje literal de la API.
-    section = README[README.index("## Merchants\n") : README.index("## Raya Connect\n")]
+    section = README[README.index("## Merchants\n") : README.index("## Cuentas dedicadas\n")]
     texts = {"README.md#merchants": section}
     texts.update({path: (ROOT / path).read_text(encoding="utf-8") for path in MERCHANT_SOURCES})
     for name, text in texts.items():
@@ -617,6 +708,43 @@ def test_the_offline_testing_example_runs() -> None:
     exec(compile(block, "README.md", "exec"), {})  # no sale a la red: usa MockTransport
 
 
+def test_the_readme_covers_open_amount_payments() -> None:
+    # Va entre «Montos» e «Idempotencia», con su entrada en el índice.
+    contents = README[README.index("## Contenido\n") : README.index("## Antes de empezar\n")]
+    assert (
+        "- [Montos](#montos)\n- [Monto abierto](#monto-abierto)\n- [Idempotencia](#idempotencia)\n"
+    ) in contents
+    assert (
+        README.index("\n## Montos\n")
+        < README.index("\n## Monto abierto\n")
+        < README.index("\n## Idempotencia\n")
+    )
+    section = README[README.index("## Monto abierto\n") : README.index("## Idempotencia\n")]
+    for text in (
+        "existen desde la 1.6.0",
+        "`amount=None`",
+        "`amount_received`",
+        "`float | None`",
+        "https://raya.cash/pago/",
+        "Cuenta solo la primera transferencia",
+        "Nunca mandes `amount=0`",
+        '`code == "PARAMETER_INVALID"`',
+        '`code == "IDEMPOTENCY_KEY_REUSED"`',
+        "links de pago de monto abierto",
+        '`code == "PARAMETER_MISSING"`',
+    ):
+        assert text in section, text
+    # El ejemplo crea el pago sin amount y el del webhook decide con amount_received.
+    blocks = re.findall(r"```python\n(.*?)```", section, flags=re.DOTALL)
+    assert len(blocks) == 2
+    assert 'client.payments.create(\n    description="Donación",' in blocks[0]
+    assert "amount=" not in blocks[0]
+    assert "payment.amount_received" in blocks[1]
+    # El sandbox lo repite: simulate_transfer necesita el amount de un pago de monto abierto.
+    sandbox = README[README.index("## Sandbox\n") : README.index("## Tests de tu integración\n")]
+    assert "En un pago de [monto abierto](#monto-abierto), `amount` es obligatorio" in sandbox
+
+
 @pytest.mark.parametrize(
     "path",
     sorted((ROOT / "examples").glob("*.py")) + sorted((ROOT / "scripts").glob("*.py")),
@@ -624,3 +752,415 @@ def test_the_offline_testing_example_runs() -> None:
 )
 def test_examples_compile(path: Path) -> None:
     compile(path.read_text(encoding="utf-8"), str(path), "exec")
+
+
+DEDICATED_ACCOUNT_ERROR_CODES = ("DEDICATED_ACCOUNT_NOT_FOUND", "ALIAS_UNAVAILABLE")
+DEDICATED_ACCOUNT_EVENT_TYPES = (
+    "dedicated_account.created",
+    "dedicated_account.transfer_received",
+    "dedicated_account.transfer_returned",
+    "dedicated_account.closed",
+)
+# Si la cuenta todavía no las tiene: API_NOT_ENABLED, solo entre los errores de la sección y con
+# estas palabras, como en Node.js y PHP. Nunca que «se habilitan por cuenta» ni «piloto».
+DEDICATED_ACCOUNTS_ENABLEMENT = (
+    "Si tu cuenta todavía no tiene las cuentas dedicadas habilitadas, `create`, `retrieve` y "
+    '`close` dan `PermissionDeniedError` con `code == "API_NOT_ENABLED"`: escribinos a '
+    "soporte@raya.cash."
+)
+# Lo que sus docs nunca dicen: ni que se habilitan cuenta por cuenta ni que son un piloto.
+DEDICATED_ACCOUNTS_NEVER_SAY = (
+    "se habilitan",
+    "habilitan por cuenta",
+    "cuenta por cuenta",
+    "piloto",
+)
+# Ni la nota de datos sensibles de description, external_reference y metadata (salió el
+# 2026-12-05): solo queda la de payer.
+DEDICATED_ACCOUNTS_NO_SENSITIVE_DATA_NOTE = (
+    "datos personales sensibles",
+    "no pongas datos personales",
+)
+
+
+def test_the_readme_covers_dedicated_accounts() -> None:
+    # Va justo después de «Merchants» y antes de «Raya Connect», con su entrada en el índice y el
+    # último ítem de «Antes de empezar».
+    contents = README[README.index("## Contenido\n") : README.index("## Antes de empezar\n")]
+    assert (
+        "- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n"
+        "- [Raya Connect](#raya-connect)\n"
+    ) in contents
+    assert (
+        README.index("\n## Merchants\n")
+        < README.index("\n## Cuentas dedicadas\n")
+        < README.index("\n## Raya Connect\n")
+    )
+    before = README[README.index("## Antes de empezar\n") : README.index("## Instalación\n")]
+    items = [line for line in before.split("\n") if re.match(r"\d+\. ", line)]
+    assert items[-1].startswith(
+        f"{len(items)}. **Para darle un CVU fijo a cada cliente que te paga:**"
+    )
+    # Lo que hace falta es el negocio configurado: API_NOT_ENABLED va solo entre los errores de la
+    # sección, nunca en este ítem ni en la presentación.
+    assert items[-1].endswith(
+        "(si no, crear una cuenta dedicada da `MERCHANT_NOT_CONFIGURED`). "
+        "Ver [Cuentas dedicadas](#cuentas-dedicadas)."
+    )
+    assert "API_NOT_ENABLED" not in items[-1]
+    section = README[README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")]
+    assert "https://raya.cash/api/dedicated-accounts" in section
+    assert "Va con tu clave secreta. `client.dedicated_accounts` existe desde la 1.6.0." in section
+    (own_errors,) = [
+        line for line in section.split("\n") if line.startswith("- Los errores propios: ")
+    ]
+    assert DEDICATED_ACCOUNTS_ENABLEMENT in own_errors
+    assert section.count("API_NOT_ENABLED") == 1
+    # El flujo, en orden: crear → mostrar el CVU → el webhook → consultar → cerrar.
+    steps = section[section.index("El flujo:") :]
+    flow = [
+        "dedicated_accounts.create(",
+        "account.holder_name",
+        '"dedicated_account.transfer_received"',
+        "dedicated_accounts.retrieve(",
+        "dedicated_accounts.close(",
+    ]
+    positions = [steps.index(step) for step in flow]
+    assert positions == sorted(positions)
+    for step in ("dedicated_accounts.create(", "dedicated_accounts.retrieve(", "close("):
+        assert any(step in block for block in BLOCKS), step
+    # La tabla con los 3 métodos y sus firmas.
+    for row in (
+        "| `client.dedicated_accounts.create(*, alias=None, amount=None, single_use=None, "
+        "description=None, external_reference=None, metadata=None, idempotency_key=None, "
+        "options=None)` | `POST /v1/dedicated_accounts` |",
+        "| `client.dedicated_accounts.retrieve(cvu, *, options=None)` | "
+        "`GET /v1/dedicated_accounts/:cvu` |",
+        "| `client.dedicated_accounts.close(cvu, *, idempotency_key=None, options=None)` | "
+        "`POST /v1/dedicated_accounts/:cvu/close` |",
+    ):
+        assert row in section, row
+    # Lo que tiene que saber quien integra: tarda, el monto fijo, el alias, qué hacer después de un
+    # error (tras un 500, un corte o la clave en uso, la cuenta pudo crearse: la misma clave, nunca
+    # otra), los webhooks como registro de lo que aceptamos y devolvemos (cada transferencia por su
+    # id, los demás eventos por el del evento y lo que no llegó, por soporte), los motivos de las
+    # devoluciones, que no son pagos ni transferencias, el CVU como texto, el cierre definitivo, el
+    # estilo global, el tope por día (también lo que no se creó) y que por la API no se le paga.
+    for text in (
+        "hasta ~45 s",
+        "hasta 99999999.99 por transferencia",
+        "`account.alias` es `None`",
+        'code == "ALIAS_UNAVAILABLE"',
+        'code == "BANK_UNAVAILABLE"',
+        "la cuenta puede haberse creado: reintentá más tarde con la misma `idempotency_key` "
+        "(está en `error.idempotency_key`), nunca con otra",
+        "`account.holder_name`",
+        "(si no se puede devolver, la resolvemos por soporte)",
+        "No hay un listado: los webhooks son el registro de lo que aceptamos y devolvemos.",
+        "Deduplicá cada transferencia por `event.data.object.id` (`dat_…`) y los demás eventos "
+        "por `event.id`",
+        "Si alguien te dice que transfirió a una cuenta dedicada y no tenés su evento, escribinos "
+        "a soporte@raya.cash con el CVU, la fecha y el monto.",
+        "(hasta 30 días)",
+        "no aparece en `payments` ni en `transfers.list()`",
+        "no se puede reembolsar por la API",
+        "strings abiertos",
+        "como número perdería los ceros del principio",
+        'code == "DEDICATED_ACCOUNT_NOT_FOUND"',
+        "Cerrar es definitivo",
+        '`closed_by` es `"raya"`',
+        "`client.close()` cierra las conexiones del cliente",
+        "`rayacash.DedicatedAccount.create/retrieve/close(...)`",
+        "Cada alta que intentás, también las que no se crearon, suma a un tope por día",
+        '`error.data["limit"] == "daily"`',
+        'code == "TEMPORARILY_UNAVAILABLE"',
+        'code == "DESTINATION_NOT_SUPPORTED"',
+        'code == "MERCHANT_NOT_CONFIGURED"',
+        'code == "SANDBOX_NOT_SUPPORTED"',
+        "[`examples/cuentas_dedicadas.py`](examples/cuentas_dedicadas.py)",
+    ):
+        assert text in section, text
+    # Sin nota de datos personales (la de `payer` está en «Seguridad»): la lista termina en los
+    # errores propios y la sección cierra con el ejemplo completo, en un párrafo aparte.
+    assert not re.search(r"datos? personal", section, flags=re.IGNORECASE)
+    assert section.endswith(
+        '`code == "SANDBOX_NOT_SUPPORTED"`.\n\nHay un ejemplo completo en '
+        "[`examples/cuentas_dedicadas.py`](examples/cuentas_dedicadas.py).\n\n"
+    )
+    assert own_errors.endswith('`code == "SANDBOX_NOT_SUPPORTED"`.')
+    for reason in (
+        "amount_mismatch",
+        "account_closed",
+        "account_unavailable",
+        "amount_not_supported",
+    ):
+        assert f"| `{reason}` |" in section, reason
+    # El ejemplo de crear es el de la API: con amount, description, external_reference y metadata,
+    # sin alias, y con su idempotency_key.
+    create = next(block for block in BLOCKS if "dedicated_accounts.create(\n" in block)
+    for text in (
+        "amount=45000",
+        'description="Cuenta del cliente 8812"',
+        'external_reference="cliente-8812"',
+        'metadata={"cliente_id": "8812"}',
+        "idempotency_key=",
+    ):
+        assert text in create, text
+    assert "alias=" not in create
+    # El de elegir el alias va con una variable, nunca con un alias literal: el primero que copiara
+    # uno válido se lo quedaría (y uno con «cliente» siempre da ALIAS_UNAVAILABLE).
+    (alias_example,) = [block for block in BLOCKS if "alias=alias," in block]
+    assert "dedicated_accounts.create(" in alias_example
+    assert "alias=alias,  # el alias que eligió tu sistema" in alias_example
+    assert not re.search(r"\balias\s*=\s*[\"']", section)
+    # Los códigos, en la sección y en la tabla de errores; los eventos, en «Webhooks», con su grupo.
+    errors = README[README.index("## Errores\n") : README.index("## Webhooks\n")]
+    for code in DEDICATED_ACCOUNT_ERROR_CODES:
+        assert f"`{code}`" in section, code
+        assert f"`{code}`" in errors, code
+    assert 'en las altas de merchants y de cuentas dedicadas, `"daily"`' in errors
+    webhooks = README[README.index("## Webhooks\n") : README.index("## Sandbox\n")]
+    for event_type in DEDICATED_ACCOUNT_EVENT_TYPES:
+        assert f"`{event_type}`" in webhooks, event_type
+    assert "en el grupo «Cuentas dedicadas»" in webhooks
+    assert (
+        "Son el registro de lo que aceptamos y devolvemos en tus [cuentas dedicadas]"
+        "(#cuentas-dedicadas) (no hay un listado): deduplicá cada transferencia por "
+        "`event.data.object.id` (`dat_…`) y los demás eventos por `event.id`."
+    ) in webhooks
+    assert "| `DedicatedAccountTransfer` (" in webhooks
+    # Idempotencia, el timeout, el estilo global, el sandbox («todavía no») y «Seguridad».
+    idempotency = README[
+        README.index("## Idempotencia\n") : README.index("## Reintentos y timeouts\n")
+    ]
+    assert "(`dedicated_accounts.create` y `close`)" in idempotency
+    retries = README[README.index("## Reintentos y timeouts\n") : README.index("## Paginación\n")]
+    assert "como crear una cuenta dedicada" in retries
+    global_style = README[README.index("## Estilo global\n") : README.index("## Async\n")]
+    assert "`rayacash.DedicatedAccount.create/retrieve/close(...)`" in global_style
+    sandbox = README[
+        README.index("\n## Sandbox\n") : README.index("\n## Tests de tu integración\n")
+    ]
+    assert "las cuentas dedicadas (`client.dedicated_accounts`)" in sandbox
+    security = README[
+        README.index("\n## Seguridad\n") : README.index("\n## Versionado y compatibilidad\n")
+    ]
+    # La nota de `payer`, entera: nada sobre description, external_reference ni metadata.
+    assert (
+        "\n- **Los datos de quien le transfiere a una de tus cuentas dedicadas también son datos "
+        "personales:** el `payer` de los eventos `dedicated_account.transfer_*` (su nombre, su "
+        "CUIL o CUIT y su cuenta). No los loguees (`print(transfer)` los muestra).\n"
+    ) in security
+    # Nunca «piloto» (API_NOT_ENABLED va solo entre los errores, con las palabras de arriba) ni lo
+    # interno, sin nombrar al banco y sin precios.
+    internal = ("piloto", "philidor", "coinag", "coelsa", "30718257073", "pool", "interruptor")
+    for text in (section, items[-1]):
+        lowered = text.lower()
+        for word in internal:
+            assert word not in lowered, word
+        assert "banco" not in lowered.replace("su banco o billetera", "")
+    assert not re.search(r"\$\s?\d|\bARS\s?\d|\bUSD\s?\d", section)
+
+
+# Lo que lee quien integra las cuentas dedicadas, además de su sección del README y de su bloque
+# del CHANGELOG.
+DEDICATED_ACCOUNT_SOURCES = (
+    "src/rayacash/_dedicated_account.py",
+    "src/rayacash/_dedicated_account_service.py",
+    "src/rayacash/_dedicated_account_transfer.py",
+    "examples/cuentas_dedicadas.py",
+)
+
+
+def _changelog_dedicated_accounts() -> str:
+    """El bloque de las cuentas dedicadas en la entrada de la 1.6.0: su párrafo y sus bullets."""
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    entry = changelog[changelog.index("## 1.6.0\n") : changelog.index("\n## 1.5.1\n")]
+    block = entry[entry.index("\nCuentas dedicadas: ") + 1 :]
+    end = re.search(r"\n\n(?!- )", block)  # el párrafo siguiente, si hay otro
+    return block[: end.start()] if end else block
+
+
+def test_the_dedicated_accounts_docs_never_name_who_pays() -> None:
+    # Las cuentas dedicadas son para cualquier cliente que te paga: su sección del README, su
+    # bloque del CHANGELOG, su ejemplo y sus módulos no nombran un rubro ni a quién le cobrás. Las
+    # palabras van armadas, así el grep del repo sigue limpio. Vale solo para lo de las cuentas
+    # dedicadas: otras secciones (como «Monto abierto») tienen sus propios ejemplos.
+    fragments = ["cole" + "gio", "escue" + "la", "fami" + "lia", "alum" + "no", "cuo" + "ta"]
+    banned = re.compile("|".join([*fragments, "matr[ií]" + "cula"]), flags=re.IGNORECASE)
+    texts = {
+        "README.md#cuentas-dedicadas": README[
+            README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")
+        ],
+        "CHANGELOG.md (cuentas dedicadas)": _changelog_dedicated_accounts(),
+    }
+    texts.update(
+        {path: (ROOT / path).read_text(encoding="utf-8") for path in DEDICATED_ACCOUNT_SOURCES}
+    )
+    for name, text in texts.items():
+        assert "dedicada" in text.lower(), name  # el recorte es el correcto
+        assert banned.search(text) is None, name
+    # El guard funciona: lo encontraría en el medio de una palabra y con mayúsculas.
+    assert banned.search("Las " + "Cuo" + "tas")
+    assert banned.search("matr" + "ícula")
+
+
+def test_the_dedicated_accounts_docs_never_say_they_are_enabled_account_by_account() -> None:
+    # Ni su sección del README, ni su ítem de «Antes de empezar», ni su bloque del CHANGELOG, ni su
+    # ejemplo, ni sus módulos dicen que se habilitan por cuenta o que son un piloto: si la cuenta
+    # todavía no las tiene, API_NOT_ENABLED va solo entre los errores de la sección.
+    before = README[README.index("## Antes de empezar\n") : README.index("## Instalación\n")]
+    (item,) = [line for line in before.split("\n") if "**Para darle un CVU fijo" in line]
+    texts = {
+        "README.md#cuentas-dedicadas": README[
+            README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")
+        ],
+        "README.md#antes-de-empezar (cuentas dedicadas)": item,
+        "CHANGELOG.md (cuentas dedicadas)": _changelog_dedicated_accounts(),
+    }
+    texts.update(
+        {path: (ROOT / path).read_text(encoding="utf-8") for path in DEDICATED_ACCOUNT_SOURCES}
+    )
+    for name, text in texts.items():
+        flat = " ".join(text.lower().split())  # sin cortes de línea
+        assert "dedicada" in flat, name  # el recorte es el correcto
+        for phrase in DEDICATED_ACCOUNTS_NEVER_SAY + DEDICATED_ACCOUNTS_NO_SENSITIVE_DATA_NOTE:
+            assert phrase not in flat, (name, phrase)
+
+
+def test_the_dedicated_accounts_example_warns_that_it_creates_a_real_cvu() -> None:
+    example = (ROOT / "examples" / "cuentas_dedicadas.py").read_text(encoding="utf-8")
+    docstring = example[: example.index('"""', 3)]
+    assert "ATENCIÓN: crea un CVU real." in docstring
+    assert "SANDBOX_NOT_SUPPORTED" in docstring
+    assert "API_NOT_ENABLED" in docstring
+    assert "piloto" not in example.lower()
+
+
+def test_the_dedicated_accounts_docs_scope_the_daily_cap_and_the_record() -> None:
+    # Cada alta que intentás suma al tope por día, también las que no se crearon (nunca «cuentas
+    # nuevas»), y los eventos son el registro de lo que aceptamos y devolvemos, nunca «el registro»
+    # a secas: lo que no se puede devolver lo resolvemos por soporte. Después de un 500, un corte o
+    # la clave en uso, la cuenta pudo crearse: se reintenta con la misma clave.
+    texts = {
+        "README.md#cuentas-dedicadas": README[
+            README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")
+        ],
+        "README.md#webhooks": README[README.index("## Webhooks\n") : README.index("## Sandbox\n")],
+        "CHANGELOG.md (cuentas dedicadas)": _changelog_dedicated_accounts(),
+    }
+    texts.update(
+        {path: (ROOT / path).read_text(encoding="utf-8") for path in DEDICATED_ACCOUNT_SOURCES}
+    )
+    flat = {name: " ".join(text.split()) for name, text in texts.items()}  # sin cortes de línea
+    record = re.compile(r"son el registro(?! de lo que aceptamos y devolvemos)", re.IGNORECASE)
+    for name, text in flat.items():
+        assert "cuentas nuevas" not in text.lower(), name
+        assert record.search(text) is None, name
+    cap = "Cada alta que intentás, también las que no se crearon, suma a un tope por día"
+    service = "src/rayacash/_dedicated_account_service.py"
+    for name in ("README.md#cuentas-dedicadas", "CHANGELOG.md (cuentas dedicadas)", service):
+        assert cap in flat[name], name
+    for text in (
+        "(``APIConnectionError``)",
+        '``APIError`` con ``code == "INTERNAL_ERROR"``',
+        '``IdempotencyError`` con ``code == "IDEMPOTENCY_KEY_IN_USE"``',
+        "la cuenta puede haberse creado: reintentá más tarde con la misma ``idempotency_key``",
+        "nunca con otra",
+    ):
+        assert text in flat[service], text
+    support = "no tenés su evento, escribinos a soporte@raya.cash con el CVU, la fecha y el monto"
+    assert support in flat["src/rayacash/_dedicated_account_transfer.py"]
+    # El guard funciona: «el registro» a secas no pasa.
+    assert record.search("los webhooks son el registro.")
+
+
+def test_the_dedicated_accounts_example_dedupes_each_transfer_and_each_event(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Cada transferencia, por su id (dat_…); los demás eventos, por event.id, porque una
+    # DedicatedAccount no tiene id. Cada evento llega dos veces y se procesa una.
+    spec = importlib.util.spec_from_file_location(
+        "cuentas_dedicadas", ROOT / "examples" / "cuentas_dedicadas.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    example = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(example)  # sin la API: main() solo corre como script
+    events = [
+        rayacash.Event.construct_from(data)
+        for data in (
+            dedicated.EVENT_ACCOUNT_CREATED,
+            dedicated.EVENT_TRANSFER_RECEIVED,
+            dedicated.EVENT_TRANSFER_RETURNED,
+            dedicated.EVENT_ACCOUNT_CLOSED,
+        )
+    ]
+    assert "id" not in events[0].data.object
+    processed: set[str] = set()
+    for event in events + events:
+        example.handle_event(event, processed)
+    assert len(capsys.readouterr().out.splitlines()) == len(events)
+    assert processed == {
+        dedicated.EVENT_ACCOUNT_CREATED["id"],
+        dedicated.RECEIVED_ID,
+        dedicated.RETURNED_ID,
+        dedicated.EVENT_ACCOUNT_CLOSED["id"],
+    }
+
+
+def test_the_readme_covers_single_use_dedicated_accounts() -> None:
+    # single_use, en el paso 1 (crearla) con su ejemplo, y qué pasa con cada transferencia: la
+    # primera que aceptamos la cierra sola (closed_by en single_use, closed_at cuando la
+    # aceptamos), los dos eventos llegan en cualquier orden, las que no aceptamos no la usan, las
+    # de después y la segunda de dos a la vez se devuelven, y se puede cerrar antes. closed_by es
+    # un string abierto, como status.
+    section = README[README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")]
+    step_1 = section[section.index("**1. Creala.**") : section.index("**2. Mostrale el CVU")]
+    (example,) = [block for block in BLOCKS if "single_use=True" in block]
+    assert example in step_1
+    assert "dedicated_accounts.create(\n" in example
+    assert "alias=" not in example
+    for text in (
+        "Para una cuenta de un solo uso, pasá `single_use=True`: acepta una sola transferencia.",
+        "Con la primera transferencia que aceptamos (si tiene `amount`, solo una por exactamente "
+        "ese monto), la cerramos sola, en ese mismo momento",
+        '`closed_by` a `"single_use"` y `closed_at` es cuándo la aceptamos',
+        "Te llegan `dedicated_account.transfer_received` y `dedicated_account.closed`, en "
+        "cualquier orden.",
+        "no la usan: se las devolvemos a quien las hizo y la cuenta sigue `active`",
+        "Las que lleguen después de usada se devuelven (`account_closed`)",
+        "ya no se le puede transferir (se rechaza antes de salir)",
+        "Si llegan dos a la vez, aceptamos una sola: la otra se devuelve.",
+        'Podés cerrarla antes de que se use (`closed_by` es `"account"`)',
+        "cerrar una ya usada la devuelve como está",
+        "Sin `single_use` (o con `single_use=False`), la cuenta recibe hasta que la cerrás.",
+    ):
+        assert text in step_1, text
+    # Donde se cierra, el tercer closed_by, en el texto y en la tabla de estados; y lo que valida
+    # la API.
+    for text in (
+        'una de un solo uso se cierra sola al usarse (`closed_by` es `"single_use"`)',
+        '`"single_use"` si era de un solo uso y ya se usó',
+        "`status` (de una cuenta y de una transferencia), `closed_by` y `return_reason` son "
+        "strings abiertos",
+        "también un `single_use` que no es `True` ni `False`",
+    ):
+        assert text in section, text
+    # El CHANGELOG y el docstring de create dicen lo mismo, sin un Literal cerrado para closed_by.
+    changelog = " ".join(_changelog_dedicated_accounts().split())
+    for text in (
+        "create(alias=, amount=, single_use=, description=,",
+        "(`alias`, `amount`, `single_use`, `description`, `external_reference` y `metadata`)",
+        "Cuentas de un solo uso: con `single_use=True`",
+        "`False` viaja tal cual",
+        "en cualquier orden",
+        "14 claves",
+        "`closed_by` (`account`, `raya` o `single_use`)",
+    ):
+        assert text in changelog, text
+    assert "DedicatedAccountClosedBy" not in changelog
+    service = (ROOT / "src/rayacash/_dedicated_account_service.py").read_text(encoding="utf-8")
+    flat = " ".join(service.split())
+    assert ":param single_use: ``True`` para una cuenta de un solo uso" in flat
+    assert "(``alias``, ``amount``, ``single_use``, ``description``," in flat

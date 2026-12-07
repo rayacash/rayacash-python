@@ -13,14 +13,16 @@ if TYPE_CHECKING:
 
 
 def _create_body(
-    amount: Amount,
+    amount: Amount | None,
     description: str | None,
     external_reference: str | None,
     return_url: str | None,
     metadata: Mapping[str, str] | None,
     merchant: str | None,
 ) -> dict[str, Any]:
-    """El body en el orden de la API: ``merchant`` va último."""
+    """El body en el orden de la API: ``merchant`` va último. Sin ``amount`` (``None``), un pago
+    de monto abierto: ``amount`` no viaja y el body puede quedar en ``{}``, que la API toma igual
+    que ``{"amount": null}``."""
     if metadata is not None and not isinstance(metadata, Mapping):
         raise TypeError('metadata tiene que ser un dict de str a str, como {"cliente_id": "8812"}.')
     if merchant is not None and not isinstance(merchant, str):
@@ -30,7 +32,10 @@ def _create_body(
             f"no {type(merchant).__name__}."
         )
     return {
-        "amount": canonical_amount(amount),
+        # El None se resuelve acá y no en canonical_amount, que lo sigue rechazando: la comparten
+        # transferencias, payouts, facturas y Raya PSP, donde el monto es obligatorio. Un 0 viaja
+        # tal cual (no es monto abierto) y lo rechaza la API.
+        "amount": canonical_amount(amount) if amount is not None else None,
         "description": description,
         "external_reference": external_reference,
         "return_url": return_url,
@@ -59,7 +64,7 @@ class PaymentService:
     def create(
         self,
         *,
-        amount: Amount,
+        amount: Amount | None = None,
         description: str | None = None,
         external_reference: str | None = None,
         return_url: str | None = None,
@@ -74,7 +79,14 @@ class PaymentService:
         ``checkout_url``. Te avisamos con ``payment.succeeded`` cuando llega la transferencia.
         Puede tardar hasta 40 s si damos de alta un CVU nuevo (el timeout por defecto es 65 s).
 
-        :param amount: Pesos, hasta 2 decimales, entre 0.01 y 99999999.99.
+        Sin ``amount`` (o con ``amount=None``), el pago es de monto abierto: quien paga transfiere
+        el monto que quiera, la primera transferencia lo deja ``succeeded`` (nunca falla por
+        monto) y lo que llegó es su monto. Hasta entonces ``payment.amount`` es ``None``; después,
+        es igual a ``amount_received``. Como cualquier monto lo paga, mirá ``amount_received``
+        antes de entregar.
+
+        :param amount: Pesos, hasta 2 decimales, entre 0.01 y 99999999.99. Sin él, monto abierto.
+            ``0`` no es monto abierto: la API lo rechaza con ``PARAMETER_INVALID``.
         :param description: Qué se vendió (hasta 255 caracteres).
         :param external_reference: Tu identificador, como el número de pedido.
         :param return_url: A dónde vuelve quien paga desde ``checkout_url``.
@@ -104,7 +116,7 @@ class PaymentService:
     async def create_async(
         self,
         *,
-        amount: Amount,
+        amount: Amount | None = None,
         description: str | None = None,
         external_reference: str | None = None,
         return_url: str | None = None,

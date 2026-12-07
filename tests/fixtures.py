@@ -114,6 +114,35 @@ PAYMENT_REFUNDED: dict[str, Any] = {
     "refunded_at": "2026-10-24T15:30:00Z",
 }
 
+# Un pago de monto abierto (creado sin amount): las mismas 19 claves, en el mismo orden, con amount
+# en None mientras no llega la transferencia y checkout_url en /pago/<id>, la página sin monto.
+OPEN_PAYMENT_ID = "8f3b2c71-5d4e-4a96-b0c8-2e7f1a9d6c53"
+
+PAYMENT_OPEN_PENDING: dict[str, Any] = {
+    **PAYMENT_PENDING,
+    "id": OPEN_PAYMENT_ID,
+    "amount": None,
+    "description": "Donación",
+    "external_reference": "donacion-731",
+    "checkout_url": f"https://raya.cash/pago/{OPEN_PAYMENT_ID}",
+    "return_url": None,
+    "metadata": {},
+}
+
+# Pagado: la primera transferencia es su monto, así que amount es igual a amount_received.
+PAYMENT_OPEN_SUCCEEDED: dict[str, Any] = {
+    **PAYMENT_OPEN_PENDING,
+    "status": "succeeded",
+    "amount": 2750.5,
+    "amount_received": 2750.5,
+    "payer": {
+        "name": "María Ejemplo",
+        "tax_id": "27123456781",
+        "account": "0000123300602983525937",
+    },
+    "paid_at": "2026-10-24T14:12:09Z",
+}
+
 # El mismo pago como lo serializaba la API antes de sumar merchant: así llega en el reenvío de un
 # evento de entonces, que guardó su body una sola vez.
 PAYMENT_SUCCEEDED_BEFORE_MERCHANTS: dict[str, Any] = {

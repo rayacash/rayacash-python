@@ -13,6 +13,7 @@ from unittest import mock
 from typing_extensions import Literal, assert_type
 
 import rayacash
+from rayacash._dedicated_account_service import DedicatedAccountService
 from rayacash._identity_verification_service import IdentityService, IdentityVerificationService
 from rayacash._invoice_service import InvoiceService
 from rayacash._merchant_service import MerchantService
@@ -53,6 +54,13 @@ def client_style(client: rayacash.RayaClient) -> None:
     assert_type(payment.metadata, dict[str, str])
     assert_type(client.payments.create(amount=1, merchant="mch_x"), rayacash.Payment)
     assert_type(client.payments.create(amount=1, merchant=None), rayacash.Payment)
+    # Monto abierto (1.6.0): amount es opcional al crear y el de un pago puede ser None (hasta que
+    # llega la transferencia de un pago de monto abierto).
+    assert_type(payment.amount, Optional[float])
+    assert_type(payment.amount_received, Optional[float])
+    assert_type(client.payments.create(), rayacash.Payment)
+    assert_type(client.payments.create(amount=None, idempotency_key="k"), rayacash.Payment)
+    assert_type(client.payments.create(description="Donación"), rayacash.Payment)
     assert_type(client.payments.retrieve("id"), rayacash.Payment)
     assert_type(client.payments.refund("id", idempotency_key="r"), rayacash.Payment)
     assert_type(client.raw_request("get", "/v1/balance"), rayacash.RayaObject)
@@ -64,6 +72,8 @@ def client_style(client: rayacash.RayaClient) -> None:
         Union[
             rayacash.Transfer,
             rayacash.Payment,
+            rayacash.DedicatedAccount,
+            rayacash.DedicatedAccountTransfer,
             rayacash.ConnectOrder,
             rayacash.IdentityVerification,
             rayacash.Invoice,
@@ -142,6 +152,8 @@ def connect_payouts_style(client: rayacash.RayaClient) -> None:
 async def async_style(client: rayacash.RayaClient) -> None:
     assert_type(await client.balance.retrieve_async(), rayacash.Balance)
     assert_type(await client.payments.refund_async("id"), rayacash.Payment)
+    assert_type(await client.payments.create_async(), rayacash.Payment)
+    assert_type(await client.payments.create_async(amount=None), rayacash.Payment)
     page = await client.transfers.list_async()
     async for item in page.auto_paging_iter():
         assert_type(item, rayacash.Transfer)
@@ -277,6 +289,8 @@ def global_style() -> None:
     payment = rayacash.Payment.retrieve("id")
     assert_type(payment.refund(), rayacash.Payment)
     assert_type(rayacash.Payment.refund("id"), rayacash.Payment)
+    assert_type(rayacash.Payment.create(), rayacash.Payment)
+    assert_type(rayacash.Payment.create(amount=None, description="Donación"), rayacash.Payment)
     assert_type(rayacash.OAuth.token("id", "secret", "code", "https://x/cb"), rayacash.OAuthToken)
     assert_type(rayacash.User.retrieve("me"), rayacash.User)
     order = rayacash.ConnectOrder.create(items=[{"title": "x", "quantity": 1, "unit_price": 1}])
@@ -296,6 +310,7 @@ def global_style() -> None:
 async def global_async_style(payment: rayacash.Payment, order: rayacash.ConnectOrder) -> None:
     assert_type(await payment.refund_async(), rayacash.Payment)
     assert_type(await rayacash.Payment.refund_async("id"), rayacash.Payment)
+    assert_type(await rayacash.Payment.create_async(), rayacash.Payment)
     assert_type(await order.refund_async(), rayacash.ConnectOrder)
     assert_type(await rayacash.ConnectOrder.refund_async("id"), rayacash.ConnectOrder)
     assert_type(await rayacash.ConnectOrder.create_async(items=[]), rayacash.ConnectOrder)
@@ -920,3 +935,156 @@ def errors(error: rayacash.RayaError) -> None:
     assert_type(error.request_id, Optional[str])
     if isinstance(error, rayacash.InvalidRequestError):
         assert_type(error.param, Optional[str])
+
+
+def dedicated_accounts_style(client: rayacash.RayaClient, event: rayacash.Event) -> None:
+    # El servicio cuelga del cliente y tiene nombre, aunque (como los demás) no se exporta.
+    assert_type(client.dedicated_accounts, DedicatedAccountService)
+
+    account = client.dedicated_accounts.create(
+        alias="cliente.8812",
+        amount=Decimal("45000.50"),
+        single_use=True,
+        description="Cuenta del cliente 8812",
+        external_reference="cliente-8812",
+        metadata={"cliente_id": "8812"},
+        idempotency_key="k",
+    )
+    assert_type(account, rayacash.DedicatedAccount)
+    assert_type(account.cvu, str)
+    assert_type(account.object, Literal["dedicated_account"])
+    assert_type(account.alias, Optional[str])
+    assert_type(account.holder_name, str)
+    # status es un string abierto (pueden sumarse valores): un valor nuevo se compara sin errores.
+    assert_type(account.status, str)
+    if account.status == "suspended":
+        pass
+    assert_type(account.amount, Optional[float])
+    # single_use es un bool, nunca None.
+    assert_type(account.single_use, bool)
+    assert_type(account.currency, str)
+    assert_type(account.description, Optional[str])
+    assert_type(account.external_reference, Optional[str])
+    assert_type(account.metadata, dict[str, str])
+    assert_type(account.created_at, str)
+    assert_type(account.closed_at, Optional[str])
+    # closed_by también es un string abierto: account, raya, single_use y los que se sumen.
+    assert_type(account.closed_by, Optional[str])
+    if account.closed_by == "single_use":
+        pass
+    if account.closed_by == "compliance":
+        pass
+
+    accounts = client.dedicated_accounts
+    assert_type(accounts.create(), rayacash.DedicatedAccount)
+    assert_type(accounts.create(amount=45000, alias=None), rayacash.DedicatedAccount)
+    assert_type(accounts.create(single_use=False), rayacash.DedicatedAccount)
+    assert_type(accounts.create(amount=45000, single_use=None), rayacash.DedicatedAccount)
+    assert_type(accounts.retrieve("0000123360268641645335"), rayacash.DedicatedAccount)
+    assert_type(accounts.retrieve("cvu", options={"timeout": 10}), rayacash.DedicatedAccount)
+    assert_type(accounts.close("cvu"), rayacash.DedicatedAccount)
+    assert_type(accounts.close("cvu", idempotency_key="c"), rayacash.DedicatedAccount)
+
+    # Desde una cuenta, con el RayaClient del que vino.
+    assert_type(account.close(), rayacash.DedicatedAccount)
+    assert_type(account.close(idempotency_key="c"), rayacash.DedicatedAccount)
+
+    # Las transferencias llegan solo en los eventos.
+    obj = event.data.object
+    if isinstance(obj, rayacash.DedicatedAccountTransfer):
+        assert_type(obj.id, str)
+        assert_type(obj.object, Literal["dedicated_account.transfer"])
+        assert_type(obj.dedicated_account, str)
+        assert_type(obj.status, str)
+        assert_type(obj.amount, Optional[float])
+        assert_type(obj.payer, Optional[rayacash.DedicatedAccountTransfer.Payer])
+        if obj.payer is not None:
+            assert_type(obj.payer.name, Optional[str])
+            assert_type(obj.payer.tax_id, Optional[str])
+            assert_type(obj.payer.account, Optional[str])
+        assert_type(obj.reference, Optional[str])
+        assert_type(obj.metadata, dict[str, str])
+        # return_reason también es un string abierto.
+        assert_type(obj.return_reason, Optional[str])
+        if obj.return_reason == "nuevo_motivo":
+            pass
+        assert_type(obj.returned_at, Optional[str])
+    if isinstance(obj, rayacash.DedicatedAccount):
+        assert_type(obj.close(), rayacash.DedicatedAccount)
+    if event.type in ("dedicated_account.transfer_received", "dedicated_account.transfer_returned"):
+        assert_type(
+            event.type,
+            Literal["dedicated_account.transfer_received", "dedicated_account.transfer_returned"],
+        )
+
+
+async def dedicated_accounts_async_style(
+    client: rayacash.RayaClient, account: rayacash.DedicatedAccount
+) -> None:
+    accounts = client.dedicated_accounts
+    assert_type(
+        await accounts.create_async(amount="45000.50", idempotency_key="k"),
+        rayacash.DedicatedAccount,
+    )
+    assert_type(await accounts.create_async(), rayacash.DedicatedAccount)
+    assert_type(await accounts.create_async(single_use=True), rayacash.DedicatedAccount)
+    assert_type(await accounts.retrieve_async("cvu"), rayacash.DedicatedAccount)
+    assert_type(await accounts.close_async("cvu", idempotency_key="c"), rayacash.DedicatedAccount)
+    assert_type(await account.close_async(), rayacash.DedicatedAccount)
+
+
+def dedicated_accounts_global_style() -> None:
+    account = rayacash.DedicatedAccount.create(amount=45000, external_reference="cliente-8812")
+    assert_type(account, rayacash.DedicatedAccount)
+    assert_type(rayacash.DedicatedAccount.create(), rayacash.DedicatedAccount)
+    assert_type(rayacash.DedicatedAccount.create(single_use=True), rayacash.DedicatedAccount)
+    assert_type(rayacash.DedicatedAccount.retrieve("cvu"), rayacash.DedicatedAccount)
+    assert_type(rayacash.DedicatedAccount.close("cvu"), rayacash.DedicatedAccount)
+    assert_type(
+        rayacash.DedicatedAccount.close("cvu", idempotency_key="c"), rayacash.DedicatedAccount
+    )
+    assert_type(account.close(), rayacash.DedicatedAccount)
+    assert_type(
+        rayacash.DedicatedAccount.construct_from({"object": "dedicated_account"}),
+        rayacash.DedicatedAccount,
+    )
+    assert_type(
+        rayacash.DedicatedAccountTransfer.construct_from({"object": "dedicated_account.transfer"}),
+        rayacash.DedicatedAccountTransfer,
+    )
+
+
+async def dedicated_accounts_global_async_style() -> None:
+    account = rayacash.DedicatedAccount
+    assert_type(await account.create_async(alias="cliente.8812"), rayacash.DedicatedAccount)
+    assert_type(await account.create_async(single_use=False), rayacash.DedicatedAccount)
+    assert_type(await account.retrieve_async("cvu"), rayacash.DedicatedAccount)
+    assert_type(await account.close_async("cvu"), rayacash.DedicatedAccount)
+
+
+async def dedicated_accounts_calls_that_do_not_type(
+    client: rayacash.RayaClient, account: rayacash.DedicatedAccount
+) -> None:
+    # Lo que nunca puede andar no tipa: el CVU como número (perdería los ceros) o la cuenta entera
+    # en vez de su CVU, un monto que no es un monto, un single_use que no es un bool (ni el nombre
+    # de Node.js), lo que el alta no recibe (el cvu, el estado), una lista (no hay), el cierre con
+    # body o con el CVU desde una cuenta, y la idempotency_key en un GET. mypy exige que cada
+    # ignore haga falta (warn_unused_ignores, de --strict).
+    accounts = client.dedicated_accounts
+    accounts.retrieve(123360268641645335)  # type: ignore[arg-type]
+    accounts.close(account)  # type: ignore[arg-type]
+    accounts.create(amount=[45000])  # type: ignore[arg-type]
+    accounts.create(metadata=["cliente_id"])  # type: ignore[arg-type]
+    accounts.create(single_use="true")  # type: ignore[arg-type]
+    accounts.create(single_use=1)  # type: ignore[arg-type]
+    accounts.create(singleUse=True)  # type: ignore[call-arg]
+    rayacash.DedicatedAccount.create(single_use="false")  # type: ignore[arg-type]
+    accounts.create(cvu="0000123360268641645335")  # type: ignore[call-arg]
+    accounts.create(status="active")  # type: ignore[call-arg]
+    accounts.list()  # type: ignore[attr-defined]
+    accounts.close("cvu", reason="baja")  # type: ignore[call-arg]
+    accounts.retrieve("cvu", idempotency_key="k")  # type: ignore[call-arg]
+    account.close("cvu")  # type: ignore[call-arg]
+    await accounts.create_async(alias=8812)  # type: ignore[arg-type]
+    rayacash.DedicatedAccount.close()  # type: ignore[call-arg]
+    rayacash.DedicatedAccount.retrieve(123360268641645335)  # type: ignore[arg-type]

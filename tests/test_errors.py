@@ -10,11 +10,12 @@ import pytest
 import rayacash
 from rayacash import _retry
 from rayacash._error import error_from_response
+from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
 
-# Los 65 códigos del contrato (api.md › Códigos de error), en el orden de
+# Los 70 códigos del contrato (api.md › Códigos de error), en el orden de
 # publicapi/tests_catalog.py de la API: los 32 de siempre, los 11 de Raya Connect (apps y cuentas
 # conectadas), los 2 de los payouts, los 4 de Identidad (con SANDBOX_NOT_SUPPORTED, el 403 de una
 # credencial de prueba en un endpoint que todavía no está disponible en el sandbox, después de
@@ -30,9 +31,16 @@ from tests import fixtures_psp as psp
 # otro titular con una clave que solo transfiere al mismo titular), y los 3 de los merchants, cada
 # uno al final de su bloque de HTTP: MERCHANT_NOT_FOUND (404), después de INVOICE_NOT_FOUND,
 # MERCHANT_STATUS_CONFLICT (409), después de CUSTOMER_STATUS_CONFLICT, y DESCRIPTOR_REJECTED (422),
-# después de TAX_ID_NOT_REGISTERED. El mapeo a cada clase no depende del orden;
-# test_the_catalog_keeps_the_order_of_the_api fija los tramos que más se tocaron, para que un
-# código nuevo caiga en el mismo lugar en los tres SDKs.
+# después de TAX_ID_NOT_REGISTERED. Los 3 últimos 403 van después de
+# API_KEY_DESTINATION_NOT_ALLOWED: ACCOUNT_DESTINATION_NOT_ALLOWED (una transferencia a otro
+# titular desde una cuenta que solo puede transferir al mismo titular, con cualquier clave),
+# PAYOUTS_NOT_ACTIVATED (crear un payout sin los payouts activados en la cuenta) y
+# TRANSFERS_NOT_ENABLED (crear una transferencia sin las transferencias por API habilitadas en la
+# cuenta: vienen deshabilitadas y las habilita Raya). Los 2 de las cuentas dedicadas, cada uno al
+# final de su bloque de HTTP: DEDICATED_ACCOUNT_NOT_FOUND (404), después de MERCHANT_NOT_FOUND, y
+# ALIAS_UNAVAILABLE (422, el alias pedido no está disponible), después de DESCRIPTOR_REJECTED. El
+# mapeo a cada clase no depende del orden; test_the_catalog_keeps_the_order_of_the_api fija los
+# tramos que más se tocaron, para que un código nuevo caiga en el mismo lugar en los tres SDKs.
 CATALOG: list[tuple[str, int, type[rayacash.RayaError]]] = [
     ("INVALID_JSON", 400, rayacash.InvalidRequestError),
     ("PARAMETER_MISSING", 400, rayacash.InvalidRequestError),
@@ -63,6 +71,9 @@ CATALOG: list[tuple[str, int, type[rayacash.RayaError]]] = [
     ("FACTURADOR_NOT_READY", 403, rayacash.PermissionDeniedError),
     ("API_KEY_IP_NOT_ALLOWED", 403, rayacash.PermissionDeniedError),
     ("API_KEY_DESTINATION_NOT_ALLOWED", 403, rayacash.PermissionDeniedError),
+    ("ACCOUNT_DESTINATION_NOT_ALLOWED", 403, rayacash.PermissionDeniedError),
+    ("PAYOUTS_NOT_ACTIVATED", 403, rayacash.PermissionDeniedError),
+    ("TRANSFERS_NOT_ENABLED", 403, rayacash.PermissionDeniedError),
     ("TRANSFER_NOT_FOUND", 404, rayacash.NotFoundError),
     ("PAYMENT_NOT_FOUND", 404, rayacash.NotFoundError),
     ("NOT_FOUND", 404, rayacash.NotFoundError),
@@ -73,6 +84,7 @@ CATALOG: list[tuple[str, int, type[rayacash.RayaError]]] = [
     ("CUSTOMER_NOT_FOUND", 404, rayacash.NotFoundError),
     ("INVOICE_NOT_FOUND", 404, rayacash.NotFoundError),
     ("MERCHANT_NOT_FOUND", 404, rayacash.NotFoundError),
+    ("DEDICATED_ACCOUNT_NOT_FOUND", 404, rayacash.NotFoundError),
     ("METHOD_NOT_ALLOWED", 405, rayacash.InvalidRequestError),
     ("IDEMPOTENCY_KEY_REUSED", 409, rayacash.IdempotencyError),
     ("IDEMPOTENCY_KEY_IN_USE", 409, rayacash.IdempotencyError),
@@ -93,6 +105,7 @@ CATALOG: list[tuple[str, int, type[rayacash.RayaError]]] = [
     ("CUSTOMER_DATA_MISMATCH", 422, rayacash.UnprocessableEntityError),
     ("TAX_ID_NOT_REGISTERED", 422, rayacash.UnprocessableEntityError),
     ("DESCRIPTOR_REJECTED", 422, rayacash.UnprocessableEntityError),
+    ("ALIAS_UNAVAILABLE", 422, rayacash.UnprocessableEntityError),
     ("RATE_LIMITED", 429, rayacash.RateLimitError),
     ("INTERNAL_ERROR", 500, rayacash.APIError),
     ("BANK_UNAVAILABLE", 503, rayacash.APIError),
@@ -117,16 +130,19 @@ def make_error(
     )
 
 
-def test_catalog_has_the_65_codes() -> None:
-    assert len({code for code, _, _ in CATALOG}) == 65
-    assert len(CATALOG) == 65
+def test_catalog_has_the_70_codes() -> None:
+    assert len({code for code, _, _ in CATALOG}) == 70
+    assert len(CATALOG) == 70
 
 
 def test_the_catalog_keeps_the_order_of_the_api() -> None:
     # Cada código nuevo va en su lugar del catálogo de la API: los de Raya PSP al final de su bloque
     # de HTTP, los del Facturador justo después del de Raya PSP de su mismo status, los de las
-    # claves restringidas al final del bloque 403, después de FACTURADOR_NOT_READY, y los de los
-    # merchants al final de su bloque de HTTP, después del último que había.
+    # claves restringidas al final del bloque 403, después de FACTURADOR_NOT_READY, los de los
+    # merchants al final de su bloque de HTTP, después del último que había, y
+    # ACCOUNT_DESTINATION_NOT_ALLOWED, PAYOUTS_NOT_ACTIVATED y TRANSFERS_NOT_ENABLED al final del
+    # bloque 403, después de los de las claves restringidas. Los de las cuentas dedicadas, al final
+    # de su bloque de HTTP, después de los de los merchants.
     codes = [code for code, _, _ in CATALOG]
     assert codes.index("FACTURADOR_NOT_READY") == codes.index("PSP_NOT_ACTIVATED") + 1
     assert codes.index("INVOICE_NOT_FOUND") == codes.index("CUSTOMER_NOT_FOUND") + 1
@@ -134,12 +150,23 @@ def test_the_catalog_keeps_the_order_of_the_api() -> None:
     assert (
         codes.index("API_KEY_DESTINATION_NOT_ALLOWED") == codes.index("API_KEY_IP_NOT_ALLOWED") + 1
     )
+    assert (
+        codes.index("ACCOUNT_DESTINATION_NOT_ALLOWED")
+        == codes.index("API_KEY_DESTINATION_NOT_ALLOWED") + 1
+    )
+    assert (
+        codes.index("PAYOUTS_NOT_ACTIVATED") == codes.index("ACCOUNT_DESTINATION_NOT_ALLOWED") + 1
+    )
+    assert codes.index("TRANSFERS_NOT_ENABLED") == codes.index("PAYOUTS_NOT_ACTIVATED") + 1
+    assert codes.index("TRANSFER_NOT_FOUND") == codes.index("TRANSFERS_NOT_ENABLED") + 1
     assert codes.index("MERCHANT_NOT_FOUND") == codes.index("INVOICE_NOT_FOUND") + 1
-    assert codes.index("METHOD_NOT_ALLOWED") == codes.index("MERCHANT_NOT_FOUND") + 1
+    assert codes.index("DEDICATED_ACCOUNT_NOT_FOUND") == codes.index("MERCHANT_NOT_FOUND") + 1
+    assert codes.index("METHOD_NOT_ALLOWED") == codes.index("DEDICATED_ACCOUNT_NOT_FOUND") + 1
     assert codes.index("MERCHANT_STATUS_CONFLICT") == codes.index("CUSTOMER_STATUS_CONFLICT") + 1
     assert codes.index("REQUEST_TOO_LARGE") == codes.index("MERCHANT_STATUS_CONFLICT") + 1
     assert codes.index("DESCRIPTOR_REJECTED") == codes.index("TAX_ID_NOT_REGISTERED") + 1
-    assert codes.index("RATE_LIMITED") == codes.index("DESCRIPTOR_REJECTED") + 1
+    assert codes.index("ALIAS_UNAVAILABLE") == codes.index("DESCRIPTOR_REJECTED") + 1
+    assert codes.index("RATE_LIMITED") == codes.index("ALIAS_UNAVAILABLE") + 1
 
     def run(first: str, length: int) -> list[str]:
         start = codes.index(first)
@@ -157,7 +184,7 @@ def test_the_catalog_keeps_the_order_of_the_api() -> None:
         "API_KEY_IP_NOT_ALLOWED",
         "API_KEY_DESTINATION_NOT_ALLOWED",
     ]
-    assert run("TRANSFER_NOT_FOUND", 10) == [
+    assert run("TRANSFER_NOT_FOUND", 11) == [
         "TRANSFER_NOT_FOUND",
         "PAYMENT_NOT_FOUND",
         "NOT_FOUND",
@@ -168,6 +195,7 @@ def test_the_catalog_keeps_the_order_of_the_api() -> None:
         "CUSTOMER_NOT_FOUND",
         "INVOICE_NOT_FOUND",
         "MERCHANT_NOT_FOUND",
+        "DEDICATED_ACCOUNT_NOT_FOUND",
     ]
     assert run("PAYMENT_NOT_REFUNDABLE", 6) == [
         "PAYMENT_NOT_REFUNDABLE",
@@ -177,11 +205,12 @@ def test_the_catalog_keeps_the_order_of_the_api() -> None:
         "CUSTOMER_STATUS_CONFLICT",
         "MERCHANT_STATUS_CONFLICT",
     ]
-    assert run("CUSTOMER_INSUFFICIENT_BALANCE", 4) == [
+    assert run("CUSTOMER_INSUFFICIENT_BALANCE", 5) == [
         "CUSTOMER_INSUFFICIENT_BALANCE",
         "CUSTOMER_DATA_MISMATCH",
         "TAX_ID_NOT_REGISTERED",
         "DESCRIPTOR_REJECTED",
+        "ALIAS_UNAVAILABLE",
     ]
     statuses = [status for _, status, _ in CATALOG]
     assert statuses == sorted(statuses)
@@ -466,6 +495,48 @@ def test_the_restricted_key_codes_keep_their_message_and_data(
     assert error.retry_after is None
 
 
+# Los 3 que cierran el bloque 403, con el mensaje literal de la API (publicapi/errors.py) y data
+# None: ACCOUNT_DESTINATION_NOT_ALLOWED (la cuenta solo puede transferir al mismo titular, con
+# cualquier clave), PAYOUTS_NOT_ACTIVATED (crear un payout sin los payouts activados en la cuenta)
+# y TRANSFERS_NOT_ENABLED (crear una transferencia sin las transferencias por API habilitadas en la
+# cuenta: vienen deshabilitadas y se piden a soporte@raya.cash).
+LAST_403_MESSAGES = {
+    "ACCOUNT_DESTINATION_NOT_ALLOWED": (
+        "Tu cuenta solo puede transferir a cuentas del mismo titular."
+    ),
+    "PAYOUTS_NOT_ACTIVATED": (
+        "Los payouts todavía no están activados para tu cuenta. Activalos o mirá el estado de tu "
+        "solicitud en Negocios › Connect › Transferencias."
+    ),
+    "TRANSFERS_NOT_ENABLED": (
+        "Las transferencias por API no están habilitadas para tu cuenta. Escribinos a "
+        "soporte@raya.cash para habilitarlas."
+    ),
+}
+
+
+def test_the_last_403_codes_are_in_the_catalog() -> None:
+    catalog = {code: (status, cls) for code, status, cls in CATALOG}
+    for code in LAST_403_MESSAGES:
+        assert catalog[code] == (403, rayacash.PermissionDeniedError), code
+
+
+@pytest.mark.parametrize("code", list(LAST_403_MESSAGES))
+def test_the_last_403_codes_keep_their_message_and_data(code: str) -> None:
+    message = LAST_403_MESSAGES[code]
+    body = {"error": {"code": code, "message": message, "data": None}}
+    error = make_error(403, body, idempotency_key="key-403")
+    assert type(error) is rayacash.PermissionDeniedError
+    assert error.code == code
+    assert error.http_status == 403
+    assert error.message == message
+    assert error.data is None
+    assert error.idempotency_key == "key-403"
+    assert error.retry_after is None
+    # Un 403 no cambia con otro intento: el SDK no lo reintenta.
+    assert _retry.should_retry_response(403, error.code, error.retry_after) is False
+
+
 # Los 3 de los merchants, con su status, su data y el mensaje literal de la API:
 # MERCHANT_NOT_FOUND sin data (retrieve y las escrituras) o con data.field en merchant
 # (payments.create), MERCHANT_STATUS_CONFLICT con el estado (status y deactivated_by) y
@@ -528,6 +599,42 @@ def test_bank_unavailable_of_a_merchant_carries_its_retry_after() -> None:
     assert _retry.should_retry_response(error.http_status, error.code, error.retry_after) is False
     # Con 60 s o menos sí se reintenta: el 120 es lo que evita tres altas por un corte del banco.
     assert _retry.should_retry_response(503, "BANK_UNAVAILABLE", 60.0) is True
+
+
+# Los 2 de las cuentas dedicadas, con su status, su data y el mensaje literal de la API:
+# DEDICATED_ACCOUNT_NOT_FOUND sin data (una cuenta ajena, inexistente o un CVU mal formado) y
+# ALIAS_UNAVAILABLE con data.field en alias (el alias pedido está en uso o no está disponible).
+DEDICATED_ACCOUNT_CODES: list[tuple[str, int, Any, type[rayacash.RayaError]]] = [
+    ("DEDICATED_ACCOUNT_NOT_FOUND", 404, None, rayacash.NotFoundError),
+    ("ALIAS_UNAVAILABLE", 422, {"field": "alias"}, rayacash.UnprocessableEntityError),
+]
+
+
+def test_the_dedicated_account_codes_are_in_the_catalog() -> None:
+    assert {code for code, _, _, _ in DEDICATED_ACCOUNT_CODES} == set(dedicated.ERROR_MESSAGES)
+    catalog = {code: (status, cls) for code, status, cls in CATALOG}
+    for code, status, _, cls in DEDICATED_ACCOUNT_CODES:
+        assert catalog[code] == (status, cls), code
+
+
+@pytest.mark.parametrize(("code", "status", "data", "cls"), DEDICATED_ACCOUNT_CODES)
+def test_the_dedicated_account_codes_keep_their_message_and_data(
+    code: str, status: int, data: Any, cls: type[rayacash.RayaError]
+) -> None:
+    message = dedicated.ERROR_MESSAGES[code]
+    body = {"error": {"code": code, "message": message, "data": data}}
+    error = make_error(status, body, idempotency_key="cuenta-1")
+    assert type(error) is cls
+    assert error.code == code
+    assert error.http_status == status
+    assert error.message == message
+    assert error.data == data
+    assert error.idempotency_key == "cuenta-1"
+    assert error.retry_after is None
+    # Ninguno cambia con otro intento: el SDK no los reintenta.
+    assert _retry.should_retry_response(status, error.code, error.retry_after) is False
+    if isinstance(error, rayacash.InvalidRequestError):  # NotFoundError lo es
+        assert error.param is None
 
 
 @pytest.mark.parametrize(
