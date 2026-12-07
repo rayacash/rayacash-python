@@ -24,7 +24,9 @@ def _simulate_path(payment_id: str) -> str:
 
 
 def _simulate_body(amount: Amount | None) -> dict[str, Any] | None:
-    """Sin ``amount`` no va body, como en un reembolso: la API simula el monto exacto del pago."""
+    """Sin ``amount`` no va body, como en un reembolso: la API simula el monto exacto del pago.
+    Un pago de monto abierto no tiene monto exacto y la API responde ``PARAMETER_MISSING``: acá no
+    se sabe si el pago es de monto abierto (solo viaja su id), así que no se valida antes."""
     if amount is None:
         return None
     return {"amount": canonical_amount(amount)}
@@ -83,7 +85,10 @@ class SandboxPaymentHelpersService:
         :param amount: Lo que se simula recibir, en pesos (hasta 2 decimales). Sin él, el monto
             exacto. Si es menor que el del pago, queda ``failed`` con ``failure_code`` en
             ``"amount_mismatch"`` (en tu cuenta real, además, se devuelve solo). Si es igual o
-            mayor, queda ``succeeded``, con ``amount_received`` en lo simulado.
+            mayor, queda ``succeeded``, con ``amount_received`` en lo simulado. En un pago de
+            monto abierto es obligatorio: sin él, ``InvalidRequestError`` con
+            ``code == "PARAMETER_MISSING"`` y ``error.param == "amount"``; con él, el pago queda
+            ``succeeded`` (nunca ``failed``), con ``amount`` y ``amount_received`` en lo simulado.
 
         No lleva ``idempotency_key``: simular un pago que ya no está ``pending`` (ya simulado o
         vencido) da ``ConflictError`` con ``code == "PAYMENT_NOT_PENDING"`` y el estado en

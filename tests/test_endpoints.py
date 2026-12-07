@@ -1,4 +1,4 @@
-"""Los 42 endpoints, en sync y en async: método, ruta, query, body y headers exactos."""
+"""Los 45 endpoints, en sync y en async: método, ruta, query, body y headers exactos."""
 
 from __future__ import annotations
 
@@ -13,13 +13,18 @@ import httpx
 import pytest
 
 import rayacash
+from rayacash._dedicated_account_service import DedicatedAccountService
 from rayacash._merchant_service import MerchantService
+from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
 from tests.fixtures import (
     BALANCE,
+    OPEN_PAYMENT_ID,
     PAYMENT_ID,
+    PAYMENT_OPEN_PENDING,
+    PAYMENT_OPEN_SUCCEEDED,
     PAYMENT_PENDING,
     PAYMENT_REFUNDED,
     PAYMENT_SUCCEEDED,
@@ -66,6 +71,8 @@ from tests.fixtures_sandbox import (
     SANDBOX_ORDER_SUCCEEDED,
     SANDBOX_PAYMENT_FAILED,
     SANDBOX_PAYMENT_ID,
+    SANDBOX_PAYMENT_OPEN_PENDING,
+    SANDBOX_PAYMENT_OPEN_SUCCEEDED,
     SANDBOX_PAYMENT_OVERPAID,
     SANDBOX_PAYMENT_SUCCEEDED,
 )
@@ -272,6 +279,105 @@ def test_payment_create_sends_only_what_you_pass(client: rayacash.RayaClient, ap
     assert api.last.headers["idempotency-key"] == "pedido-1042-pago"
     with pytest.raises(TypeError, match="metadata"):
         client.payments.create(amount=1, metadata=[("a", "b")])  # type: ignore[arg-type]
+
+
+def test_payment_create_without_an_amount_is_an_open_amount_payment(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Sin amount (o con None), un pago de monto abierto: amount no viaja y el body queda en {}
+    # (nunca sin body), que la API toma igual que {"amount": null}, también para la idempotencia.
+    api.add(201, PAYMENT_OPEN_PENDING)
+    payment = call(client.payments, "create", idempotency_key="donacion-731-pago")
+    request = api.last
+    assert (request.method, request.url.path) == ("POST", "/v1/payments")
+    assert request.content == b"{}"
+    assert request.headers["content-type"] == "application/json"
+    assert request.headers["idempotency-key"] == "donacion-731-pago"
+    api.add(201, PAYMENT_OPEN_PENDING)
+    call(client.payments, "create", amount=None, merchant=None)
+    assert api.last.content == b"{}"
+    assert uuid.UUID(api.last.headers["idempotency-key"]).version == 4
+    api.add(201, PAYMENT_OPEN_PENDING)
+    call(
+        client.payments,
+        "create",
+        amount=None,
+        description="Donación",
+        external_reference="donacion-731",
+    )
+    assert (
+        api.last.content == b'{"description":"Donaci\\u00f3n","external_reference":"donacion-731"}'
+    )
+    # El pago: amount en None mientras está pending y la página de pago de monto abierto.
+    assert type(payment) is rayacash.Payment
+    assert payment.status == "pending"
+    assert payment.amount is None
+    assert payment.amount_received is None
+    assert payment.checkout_url == f"https://raya.cash/pago/{OPEN_PAYMENT_ID}"
+    assert payment.to_dict() == PAYMENT_OPEN_PENDING
+    assert len(api.requests) == 3
+
+
+def test_payment_create_with_amount_zero_is_sent_and_the_api_rejects_it(
+    client: rayacash.RayaClient, api: MockAPI
+) -> None:
+    # 0 no es monto abierto: viaja tal cual y responde la API (los 4xx no se reintentan).
+    api.add_error(
+        400,
+        "PARAMETER_INVALID",
+        "amount tiene que ser un número con hasta 2 decimales (por ejemplo, 1500 o 1500.5).",
+        {"field": "amount"},
+    )
+    with pytest.raises(rayacash.InvalidRequestError) as info:
+        client.payments.create(amount=0)
+    assert info.value.code == "PARAMETER_INVALID"
+    assert info.value.param == "amount"
+    assert api.last.content == b'{"amount":0}'
+    assert len(api.requests) == 1
+
+
+def test_payment_create_validates_the_amount_it_gets_and_the_other_amounts_stay_required(
+    client: rayacash.RayaClient, api: MockAPI
+) -> None:
+    # El de un pago, si viene, pasa por la misma validación que siempre.
+    invalid: tuple[object, ...] = (True, "1500,50", float("nan"), {})
+    for amount in invalid:
+        with pytest.raises((TypeError, ValueError), match=r"^amount "):
+            client.payments.create(amount=amount)  # type: ignore[arg-type]
+    # El None se resuelve en payments.create: canonical_amount (la comparten las transferencias,
+    # los payouts, las facturas y Raya PSP) lo sigue rechazando, sin mandar nada.
+    pesos = r"^amount tiene que ser un número en pesos"
+    with pytest.raises(TypeError, match=pesos):
+        client.transfers.create(amount=None, destination="alias.prueba", idempotency_key="k")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=pesos):
+        client.connect.payouts.create(
+            amount=None,  # type: ignore[arg-type]
+            destination=PAYOUT_DESTINATION,
+            idempotency_key="k",
+        )
+    with pytest.raises(TypeError, match=pesos):
+        client.invoices.create(dni="12345678", amount=None, idempotency_key="k")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=pesos):
+        client.psp.transfers.create(
+            customer=psp.CUSTOMER_ID,
+            amount=None,  # type: ignore[arg-type]
+            destination="alias.prueba",
+            idempotency_key="k",
+        )
+    assert api.requests == []
+
+
+def test_an_open_amount_payment_once_paid_has_the_received_amount(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # La primera transferencia es su monto: amount es igual a amount_received.
+    api.add(200, PAYMENT_OPEN_SUCCEEDED)
+    payment = call(client.payments, "retrieve", OPEN_PAYMENT_ID)
+    assert type(payment) is rayacash.Payment
+    assert payment.status == "succeeded"
+    assert payment.amount == payment.amount_received == 2750.5
+    assert payment.failure_code is None
+    assert payment.to_dict() == PAYMENT_OPEN_SUCCEEDED
 
 
 def test_payment_retrieve(client: rayacash.RayaClient, api: MockAPI, call: Caller) -> None:
@@ -829,6 +935,34 @@ def test_connect_payout_origin_unavailable(
     assert len(api.requests) == 1  # los 4xx no se reintentan
 
 
+def test_connect_payouts_not_activated(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # La cuenta todavía no los activó (o no aprobamos su solicitud): 403, sin descontar nada.
+    message = (
+        "Los payouts todavía no están activados para tu cuenta. Activalos o mirá el estado de tu "
+        "solicitud en Negocios › Connect › Transferencias."
+    )
+    api.add_error(403, "PAYOUTS_NOT_ACTIVATED", message)
+    with pytest.raises(rayacash.PermissionDeniedError) as info:
+        call(
+            client.connect.payouts,
+            "create",
+            amount=60000,
+            destination=PAYOUT_DESTINATION,
+            idempotency_key=IDEMPOTENCY_KEY,
+        )
+    assert info.value.code == "PAYOUTS_NOT_ACTIVATED"
+    assert info.value.http_status == 403
+    assert info.value.message == message
+    assert info.value.data is None
+    assert info.value.retry_after is None
+    assert info.value.idempotency_key == IDEMPOTENCY_KEY
+    assert (api.last.method, api.last.url.path) == ("POST", "/v1/connect/payouts")
+    assert api.last.headers["idempotency-key"] == IDEMPOTENCY_KEY
+    assert len(api.requests) == 1  # un 403 no se reintenta
+
+
 def test_connect_payout_not_found(client: rayacash.RayaClient, api: MockAPI, call: Caller) -> None:
     api.add_error(404, "PAYOUT_NOT_FOUND", "No encontramos ese payout.")
     with pytest.raises(rayacash.NotFoundError) as info:
@@ -1381,6 +1515,37 @@ def test_simulate_transfer_with_another_amount(api: MockAPI, call: Caller) -> No
     assert payment.amount_received == 4000
     assert api.last.content == b'{"amount":4000}'
     assert "idempotency-key" not in api.last.headers
+
+
+def test_simulate_transfer_of_an_open_amount_payment_needs_an_amount(
+    api: MockAPI, call: Caller
+) -> None:
+    sandbox = api.client(SANDBOX_KEY)
+    api.add(201, SANDBOX_PAYMENT_OPEN_PENDING)
+    payment = call(sandbox.payments, "create", description="Donación")
+    assert payment.amount is None
+    assert payment.checkout_url == f"https://raya.cash/sandbox/pay/{SANDBOX_PAYMENT_ID}"
+    # Sin amount va sin body, como siempre: no hay monto exacto que simular y responde la API.
+    api.add_error(400, "PARAMETER_MISSING", "Falta el parámetro amount.", {"field": "amount"})
+    with pytest.raises(rayacash.InvalidRequestError) as info:
+        call(sandbox.test_helpers.payments, "simulate_transfer", SANDBOX_PAYMENT_ID)
+    assert info.value.code == "PARAMETER_MISSING"
+    assert info.value.param == "amount"
+    assert info.value.http_status == 400
+    assert api.last.content == b""
+    # Con amount, succeeded por lo simulado (nunca failed): amount y amount_received en ese monto.
+    api.add(200, SANDBOX_PAYMENT_OPEN_SUCCEEDED)
+    paid = call(
+        sandbox.test_helpers.payments, "simulate_transfer", SANDBOX_PAYMENT_ID, amount="1500.50"
+    )
+    assert api.last.content == b'{"amount":1500.5}'
+    assert "idempotency-key" not in api.last.headers
+    assert type(paid) is rayacash.Payment
+    assert paid.status == "succeeded"
+    assert paid.failure_code is None
+    assert paid.amount == paid.amount_received == 1500.5
+    assert paid.to_dict() == SANDBOX_PAYMENT_OPEN_SUCCEEDED
+    assert len(api.requests) == 3  # el 400 no se reintenta
 
 
 @pytest.mark.parametrize(
@@ -4173,3 +4338,832 @@ def test_a_sandbox_merchant_does_not_exist_with_the_real_key(
     assert info.value.code == "MERCHANT_NOT_FOUND"
     assert info.value.param == "merchant"
     assert api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+
+
+# --- Cuentas dedicadas: dedicated_accounts.create, retrieve y close, con la clave secreta -------
+
+DEDICATED_ACCOUNTS_URL = "https://api.raya.cash/v1/dedicated_accounts"
+DEDICATED_ACCOUNT_URL = f"{DEDICATED_ACCOUNTS_URL}/{dedicated.CVU}"
+DEDICATED_CREATE_PARAMS: dict[str, Any] = {
+    "amount": 45000,
+    "description": "Cuenta del cliente 8812",
+    "external_reference": "cliente-8812",
+    "metadata": {"cliente_id": "8812"},
+}
+IDEMPOTENCY_KEY_REUSED_MESSAGE = (
+    "Ya usaste esta Idempotency-Key con otros datos. Usá una clave nueva para cada operación."
+)
+
+
+def test_dedicated_accounts_hang_from_the_client(client: rayacash.RayaClient) -> None:
+    # client.dedicated_accounts, no client.payments: lo que llega a una cuenta dedicada no es un
+    # pago (no aparece en /v1/payments ni emite payment.*). Sin listar, actualizar, reabrir ni
+    # reembolsar: los webhooks son el registro de lo que aceptamos y devolvemos.
+    assert type(client.dedicated_accounts) is DedicatedAccountService
+    assert not hasattr(client.payments, "dedicated_accounts")
+    for method in ("list", "list_async", "update", "reopen", "refund"):
+        assert not hasattr(client.dedicated_accounts, method), method
+
+
+def test_dedicated_account_create(client: rayacash.RayaClient, api: MockAPI, call: Caller) -> None:
+    api.add(201, dedicated.ACCOUNT_ACTIVE)
+    account = call(
+        client.dedicated_accounts,
+        "create",
+        idempotency_key=dedicated.CREATE_KEY,
+        metadata={"cliente_id": "8812"},
+        external_reference="cliente-8812",
+        description="Cuenta del cliente 8812",
+        amount=45000,
+    )
+    assert type(account) is rayacash.DedicatedAccount
+    assert account.object == "dedicated_account"
+    assert (account.cvu, account.alias, account.holder_name) == (
+        dedicated.CVU,
+        dedicated.ALIAS,
+        dedicated.HOLDER_NAME,
+    )
+    assert (account.status, account.amount, account.currency) == ("active", 45000, "ARS")
+    assert account.single_use is False  # sin single_use, recibe hasta que se cierra
+    assert account.metadata == {"cliente_id": "8812"}
+    assert (account.closed_at, account.closed_by) == (None, None)
+    assert account.to_dict() == dedicated.ACCOUNT_ACTIVE
+    request = api.last
+    assert (request.method, str(request.url)) == ("POST", DEDICATED_ACCOUNTS_URL)
+    # El body va en el orden de la API (amount, description, external_reference y metadata), no en
+    # el de los kwargs. single_use no viaja: no lo pasaste.
+    assert request.content == (
+        b'{"amount":45000,"description":"Cuenta del cliente 8812",'
+        b'"external_reference":"cliente-8812","metadata":{"cliente_id":"8812"}}'
+    )
+    assert list(api.last_json().items()) == list(dedicated.CREATE_BODY.items())
+    assert request.headers["content-type"] == "application/json"
+    assert request.headers["authorization"] == f"Bearer {TEST_KEY}"
+    assert request.headers["idempotency-key"] == dedicated.CREATE_KEY
+    assert account.last_response is not None
+    assert account.last_response.http_status == 201
+    assert account.last_response.idempotency_key == dedicated.CREATE_KEY
+
+
+def test_dedicated_account_create_sends_the_body_in_the_order_of_the_api(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Con todo: en el orden de la API (alias, amount, single_use, description, external_reference
+    # y metadata), no en el de los kwargs. El alias viaja tal como lo pasaste (la API lo pasa a
+    # minúsculas) y single_use, como un booleano de JSON.
+    api.add(201, {**dedicated.ACCOUNT_ACTIVE, "alias": "cliente.8812", "single_use": True})
+    account = call(
+        client.dedicated_accounts,
+        "create",
+        metadata={"cliente_id": "8812"},
+        external_reference="cliente-8812",
+        description="Cuenta del cliente 8812",
+        single_use=True,
+        amount=Decimal("45000.50"),
+        alias="Cliente.8812",
+    )
+    assert (account.alias, account.single_use) == ("cliente.8812", True)
+    assert list(api.last_json()) == [
+        "alias",
+        "amount",
+        "single_use",
+        "description",
+        "external_reference",
+        "metadata",
+    ]
+    assert api.last.content.startswith(
+        b'{"alias":"Cliente.8812","amount":45000.5,"single_use":true,"description":'
+    )
+
+
+def test_dedicated_account_create_without_params_sends_an_empty_object(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Todo es opcional: sin nada (o todo en None), el body es {} (nunca sin body), la cuenta acepta
+    # cualquier monto y el alias lo generamos nosotros (si no lo pudimos registrar, None).
+    api.add(201, dedicated.ACCOUNT_ANY_AMOUNT)
+    account = call(client.dedicated_accounts, "create")
+    assert (account.amount, account.alias, account.metadata) == (None, None, {})
+    assert account.single_use is False
+    assert api.last.content == b"{}"
+    assert api.last.headers["content-type"] == "application/json"
+    assert uuid.UUID(api.last.headers["idempotency-key"]).version == 4
+    api.add(201, dedicated.ACCOUNT_ANY_AMOUNT)
+    call(
+        client.dedicated_accounts,
+        "create",
+        alias=None,
+        amount=None,
+        single_use=None,
+        description=None,
+        external_reference=None,
+        metadata=None,
+    )
+    assert api.last.content == b"{}"
+    assert len(api.requests) == 2
+
+
+def test_dedicated_account_create_single_use(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # single_use=True: la cuenta acepta una sola transferencia (con la primera que aceptamos, la
+    # cerramos sola). Viaja entre amount y description, como true, y la cuenta vuelve active.
+    api.add(201, dedicated.ACCOUNT_SINGLE_USE_ACTIVE)
+    account = call(
+        client.dedicated_accounts,
+        "create",
+        idempotency_key=dedicated.CREATE_KEY,
+        metadata={"cliente_id": "9031"},
+        external_reference="cliente-9031",
+        description="Pago único del cliente 9031",
+        single_use=True,
+        amount=45000,
+    )
+    assert type(account) is rayacash.DedicatedAccount
+    assert account.single_use is True
+    assert (account.status, account.closed_at, account.closed_by) == ("active", None, None)
+    assert account.to_dict() == dedicated.ACCOUNT_SINGLE_USE_ACTIVE
+    assert api.last.content == (
+        b'{"amount":45000,"single_use":true,"description":"Pago \\u00fanico del cliente 9031",'
+        b'"external_reference":"cliente-9031","metadata":{"cliente_id":"9031"}}'
+    )
+    assert list(api.last_json().items()) == list(dedicated.CREATE_BODY_SINGLE_USE.items())
+    assert api.last.headers["idempotency-key"] == dedicated.CREATE_KEY
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "body"),
+    [
+        # False viaja tal cual, como lo pasaste (para la API es lo mismo que no mandarlo).
+        ({"single_use": False}, b'{"single_use":false}'),
+        ({"amount": 45000, "single_use": False}, b'{"amount":45000,"single_use":false}'),
+        ({"single_use": True}, b'{"single_use":true}'),
+        # None, como no pasarlo: no viaja.
+        ({"amount": 45000, "single_use": None}, b'{"amount":45000}'),
+        ({"single_use": None}, b"{}"),
+    ],
+)
+def test_dedicated_account_single_use_travels_only_if_you_pass_it(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    kwargs: dict[str, Any],
+    body: bytes,
+) -> None:
+    api.add(201, dedicated.ACCOUNT_ACTIVE)
+    call(client.dedicated_accounts, "create", **kwargs)
+    assert api.last.content == body
+    assert len(api.requests) == 1
+
+
+def test_dedicated_account_create_without_a_key_gets_one_per_call(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Como payments.create: sin idempotency_key, un UUID v4 por llamada (dos altas iguales son dos
+    # cuentas), el mismo en cada reintento de esa llamada.
+    for _ in range(2):
+        api.add(201, dedicated.ACCOUNT_ACTIVE)
+        call(client.dedicated_accounts, "create", **DEDICATED_CREATE_PARAMS)
+    keys = [request.headers["idempotency-key"] for request in api.requests]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)
+
+
+@pytest.mark.parametrize(
+    ("amount", "expected"),
+    [
+        (45000, b"45000"),
+        (45000.5, b"45000.5"),
+        (Decimal("45000.50"), b"45000.5"),
+        ("45000.50", b"45000.5"),
+    ],
+)
+def test_dedicated_account_amount_forms(
+    client: rayacash.RayaClient, api: MockAPI, amount: rayacash.Amount, expected: bytes
+) -> None:
+    api.add(201, dedicated.ACCOUNT_ACTIVE)
+    client.dedicated_accounts.create(amount=amount)
+    assert api.last.content == b'{"amount":' + expected + b"}"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        # metadata es un dict: una lista o un texto nunca pueden andar.
+        (
+            {"metadata": [("cliente_id", "8812")]},
+            TypeError,
+            r"^metadata tiene que ser un dict de str a str, como \{",
+        ),
+        ({"metadata": "cliente_id=8812"}, TypeError, r"^metadata tiene que ser un dict"),
+        # amount, si viene, como el de un pago: nunca un bool ni algo que no es un número.
+        ({"amount": True}, TypeError, r"^amount no puede ser un bool"),
+        ({"amount": "45.000,50"}, ValueError, r"^amount '45\.000,50' no es un número"),
+        ({"amount": float("nan")}, ValueError, r"^amount tiene que ser un número finito"),
+        ({"amount": [45000]}, TypeError, r"^amount tiene que ser un número en pesos"),
+        # En el orden de la API: amount antes que metadata.
+        ({"amount": True, "metadata": []}, TypeError, r"^amount no puede ser un bool"),
+        # Lo que el alta no recibe: el CVU, el estado y el titular los pone la API.
+        ({"cvu": dedicated.CVU}, TypeError, "cvu"),
+        ({"status": "active"}, TypeError, "status"),
+        ({"holder_name": "OTRO"}, TypeError, "holder_name"),
+        ({"merchant": merchants.MERCHANT_ID}, TypeError, "merchant"),
+        # Los nombres de Node.js no son de Python.
+        ({"externalReference": "cliente-8812"}, TypeError, "externalReference"),
+        ({"singleUse": True}, TypeError, "singleUse"),
+        ({"idempotencyKey": "k"}, TypeError, "idempotencyKey"),
+        ({"idempotency_key": "con espacios"}, ValueError, r"^idempotency_key tiene que tener"),
+    ],
+)
+def test_dedicated_account_create_rejects_bad_shapes_before_sending(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    kwargs: dict[str, object],
+    error: type[Exception],
+    message: str,
+) -> None:
+    with pytest.raises(error, match=message):
+        call(client.dedicated_accounts, "create", **{**DEDICATED_CREATE_PARAMS, **kwargs})
+    assert api.requests == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        # El alias: de 6 a 20 caracteres, letras sin tildes ni ñ, números, punto o guion, y que
+        # empiece y termine con una letra o un número. Lo valida la API, con el campo en
+        # data.field: el SDK no repite la regla (tampoco el tipo).
+        ("alias", "corto", dedicated.ALIAS_INVALID_MESSAGE),
+        ("alias", "cliente_8812", dedicated.ALIAS_INVALID_MESSAGE),
+        ("alias", "pequeño.cliente", dedicated.ALIAS_INVALID_MESSAGE),
+        ("alias", ".cliente.8812", dedicated.ALIAS_INVALID_MESSAGE),
+        ("alias", 88120001, dedicated.ALIAS_INVALID_MESSAGE),
+        # El rango y los decimales del monto, como en un pago.
+        ("amount", 0, dedicated.AMOUNT_INVALID_MESSAGE),
+        ("amount", Decimal("100000000"), dedicated.AMOUNT_INVALID_MESSAGE),
+        ("amount", "45000.505", dedicated.AMOUNT_INVALID_MESSAGE),
+        ("description", "x" * 256, dedicated.DESCRIPTION_INVALID_MESSAGE),
+        ("external_reference", "cliente\n8812", dedicated.EXTERNAL_REFERENCE_INVALID_MESSAGE),
+        ("metadata", {f"k{i}": "v" for i in range(21)}, dedicated.METADATA_INVALID_MESSAGE),
+    ],
+)
+def test_dedicated_account_create_leaves_the_rest_to_the_api(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    field: str,
+    value: object,
+    message: str,
+) -> None:
+    api.add_error(400, "PARAMETER_INVALID", message, {"field": field})
+    with pytest.raises(rayacash.InvalidRequestError) as info:
+        call(client.dedicated_accounts, "create", **{field: value})
+    assert type(info.value) is rayacash.InvalidRequestError
+    assert info.value.code == "PARAMETER_INVALID"
+    assert info.value.message == message
+    assert info.value.param == field
+    assert list(api.last_json()) == [field]  # viajó, solo
+    assert len(api.requests) == 1  # los 4xx no se reintentan
+
+
+@pytest.mark.parametrize(
+    ("value", "sent"),
+    [
+        ("true", b'{"single_use":"true"}'),
+        ("si", b'{"single_use":"si"}'),
+        (1, b'{"single_use":1}'),
+        (0, b'{"single_use":0}'),
+    ],
+)
+def test_dedicated_account_single_use_that_is_not_a_bool_is_answered_by_the_api(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    value: object,
+    sent: bytes,
+) -> None:
+    # Solo true o false. Lo demás viaja tal cual (el SDK no lo convierte: 1 no es True ni 0 es
+    # False) y la API responde 400 PARAMETER_INVALID, con data.field en single_use. El type
+    # checker ya lo rechaza.
+    api.add_error(
+        400, "PARAMETER_INVALID", dedicated.SINGLE_USE_INVALID_MESSAGE, {"field": "single_use"}
+    )
+    with pytest.raises(rayacash.InvalidRequestError) as info:
+        call(client.dedicated_accounts, "create", single_use=value)
+    assert info.value.code == "PARAMETER_INVALID"
+    assert info.value.param == "single_use"
+    assert info.value.message == "single_use tiene que ser true o false."
+    assert api.last.content == sent
+    assert len(api.requests) == 1
+
+
+def test_dedicated_account_create_with_an_alias_that_is_not_available(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # En uso o no disponible (el mismo 422 y el mismo mensaje): la cuenta no se crea y no se
+    # reintenta. Con la misma clave, la API lo vuelve a responder: hay que probar con otro alias.
+    message = dedicated.ERROR_MESSAGES["ALIAS_UNAVAILABLE"]
+    api.add_error(422, "ALIAS_UNAVAILABLE", message, {"field": "alias"})
+    with pytest.raises(rayacash.UnprocessableEntityError) as info:
+        call(client.dedicated_accounts, "create", alias="cliente.8812", idempotency_key="cuenta-1")
+    assert type(info.value) is rayacash.UnprocessableEntityError
+    assert info.value.code == "ALIAS_UNAVAILABLE"
+    assert info.value.http_status == 422
+    assert info.value.message == "Ese alias no está disponible. Probá con otro."
+    assert info.value.data == {"field": "alias"}
+    assert info.value.idempotency_key == "cuenta-1"
+    assert api.last_json() == {"alias": "cliente.8812"}
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_dedicated_account_create_is_not_retried_when_the_cvu_could_not_be_created(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # No pudimos dar de alta el CVU: 503 con Retry-After: 120, más de 60 s, así que el SDK no
+    # reintenta solo. No se creó nada: el error trae retry_after y la clave, para más tarde.
+    api.add_error(503, "BANK_UNAVAILABLE", BANK_UNAVAILABLE_MESSAGE, headers={"Retry-After": "120"})
+    with pytest.raises(rayacash.APIError) as info:
+        call(
+            client.dedicated_accounts,
+            "create",
+            **DEDICATED_CREATE_PARAMS,
+            idempotency_key=dedicated.CREATE_KEY,
+        )
+    assert type(info.value) is rayacash.APIError
+    assert info.value.code == "BANK_UNAVAILABLE"
+    assert info.value.retry_after == 120
+    assert info.value.idempotency_key == dedicated.CREATE_KEY
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_dedicated_account_create_daily_limit_with_a_long_retry_after_is_not_retried(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # El tope por día (suma cada alta que intentás, también las que no se crearon): 429 con
+    # data.limit y un Retry-After largo (más de 60 s): el SDK no espera, levanta el error con
+    # retry_after.
+    api.add_error(
+        429,
+        "RATE_LIMITED",
+        "Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo.",
+        {"limit": "daily"},
+        headers={"Retry-After": "41000"},
+    )
+    with pytest.raises(rayacash.RateLimitError) as info:
+        call(client.dedicated_accounts, "create", **DEDICATED_CREATE_PARAMS)
+    assert info.value.retry_after == 41000
+    assert info.value.data == {"limit": "daily"}
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_dedicated_account_create_daily_limit_with_a_short_retry_after_is_retried_with_the_same_key(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # Como cualquier 429: con un Retry-After de 60 s o menos, el SDK espera y vuelve a mandar el
+    # alta con la misma clave y el mismo body (el 429 no creó nada).
+    api.add_error(
+        429,
+        "RATE_LIMITED",
+        "Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo.",
+        {"limit": "daily"},
+        headers={"Retry-After": "1"},
+    )
+    api.add(201, dedicated.ACCOUNT_ACTIVE)
+    account = call(client.dedicated_accounts, "create", **DEDICATED_CREATE_PARAMS)
+    assert type(account) is rayacash.DedicatedAccount
+    keys = [request.headers["idempotency-key"] for request in api.requests]
+    assert len(keys) == 2
+    assert len(set(keys)) == 1
+    assert uuid.UUID(keys[0]).version == 4
+    assert len({request.content for request in api.requests}) == 1
+    assert sleeps == [1.0]
+    assert account.last_response is not None
+    assert account.last_response.idempotency_key == keys[0]
+
+
+def test_dedicated_account_create_retries_with_the_same_key(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # Varias altas a la vez pueden dar 503 TEMPORARILY_UNAVAILABLE (Retry-After: 5). Eso y un corte
+    # se reintentan, siempre con la misma Idempotency-Key y el mismo body: nunca son dos cuentas.
+    api.add_error(503, "TEMPORARILY_UNAVAILABLE", headers={"Retry-After": "5"})
+    api.fail_with(httpx.ConnectError("cortado"))
+    api.add(201, dedicated.ACCOUNT_ACTIVE)
+    account = call(client.dedicated_accounts, "create", **DEDICATED_CREATE_PARAMS)
+    assert account.cvu == dedicated.CVU
+    keys = [request.headers["idempotency-key"] for request in api.requests]
+    assert len(keys) == 3
+    assert len(set(keys)) == 1
+    assert len({request.content for request in api.requests}) == 1
+    assert sleeps == [5.0, 1.0]
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "message", "data", "cls"),
+    [
+        # Fuera de las cuentas habilitadas.
+        (403, "API_NOT_ENABLED", API_NOT_ENABLED_MESSAGE, None, rayacash.PermissionDeniedError),
+        (
+            403,
+            "MERCHANT_NOT_CONFIGURED",
+            "Para crear pagos, primero configurá tu negocio en Configuración › Negocio.",
+            None,
+            rayacash.PermissionDeniedError,
+        ),
+        # La misma clave con otros datos (o la de un cierre): es otra operación y lleva otra clave.
+        (
+            409,
+            "IDEMPOTENCY_KEY_REUSED",
+            IDEMPOTENCY_KEY_REUSED_MESSAGE,
+            None,
+            rayacash.IdempotencyError,
+        ),
+        # Las cuentas dedicadas apagadas o pausadas: no es un corte y no se reintenta.
+        (
+            503,
+            "API_UNAVAILABLE",
+            "La API no está disponible en este momento. Probá de nuevo más tarde.",
+            None,
+            rayacash.APIError,
+        ),
+    ],
+)
+def test_dedicated_account_create_errors_are_not_retried(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    sleeps: list[float],
+    status: int,
+    code: str,
+    message: str,
+    data: dict[str, Any] | None,
+    cls: type[rayacash.RayaError],
+) -> None:
+    api.add_error(status, code, message, data)
+    with pytest.raises(cls) as info:
+        call(
+            client.dedicated_accounts,
+            "create",
+            **DEDICATED_CREATE_PARAMS,
+            idempotency_key="cuenta-2",
+        )
+    assert type(info.value) is cls
+    assert info.value.code == code
+    assert info.value.message == message
+    assert info.value.data == data
+    assert info.value.idempotency_key == "cuenta-2"
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("failure", "cls", "code"),
+    [
+        ({"status": 500, "code": "INTERNAL_ERROR"}, rayacash.APIError, "INTERNAL_ERROR"),
+        # Un 5xx del borde, sin nuestro formato: el SDK lo levanta como INTERNAL_ERROR.
+        (
+            {"status": 502, "text": "<html>502 Bad Gateway</html>"},
+            rayacash.APIError,
+            "INTERNAL_ERROR",
+        ),
+        (
+            {"exception": httpx.ReadTimeout("sin respuesta")},
+            rayacash.APIConnectionError,
+            "TIMEOUT",
+        ),
+        (
+            {"status": 409, "code": "IDEMPOTENCY_KEY_IN_USE"},
+            rayacash.IdempotencyError,
+            "IDEMPOTENCY_KEY_IN_USE",
+        ),
+    ],
+    ids=["500", "502-del-borde", "sin-respuesta", "clave-en-uso"],
+)
+def test_dedicated_account_create_that_may_exist_is_retried_later_with_the_same_key(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    failure: dict[str, Any],
+    cls: type[rayacash.RayaError],
+    code: str,
+) -> None:
+    # Después de un 500, un 5xx sin nuestro formato, un corte o IDEMPOTENCY_KEY_IN_USE, la cuenta
+    # pudo haberse creado. El SDK reintenta con la misma clave y, si se le acaban los intentos, el
+    # error la trae: más tarde, con ESA clave, la API devuelve la cuenta (con otra, serían dos).
+    for _ in range(3):  # el intento y los 2 reintentos del SDK
+        if "exception" in failure:
+            api.fail_with(failure["exception"])
+        elif "text" in failure:
+            api.add(failure["status"], text=failure["text"])
+        else:
+            api.add_error(failure["status"], failure["code"], headers={"Retry-After": "1"})
+    with pytest.raises(cls) as info:
+        call(
+            client.dedicated_accounts,
+            "create",
+            **DEDICATED_CREATE_PARAMS,
+            idempotency_key="cuenta-3",
+        )
+    assert type(info.value) is cls
+    assert info.value.code == code
+    assert info.value.idempotency_key == "cuenta-3"
+    assert [request.headers["idempotency-key"] for request in api.requests] == ["cuenta-3"] * 3
+    api.add(201, dedicated.ACCOUNT_ACTIVE)
+    account = call(
+        client.dedicated_accounts,
+        "create",
+        **DEDICATED_CREATE_PARAMS,
+        idempotency_key=info.value.idempotency_key,
+    )
+    assert account.cvu == dedicated.CVU
+    assert api.last.headers["idempotency-key"] == "cuenta-3"
+    assert len({request.content for request in api.requests}) == 1  # siempre el mismo body
+
+
+def test_dedicated_account_retrieve(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    api.add(200, dedicated.ACCOUNT_ACTIVE)
+    account = call(client.dedicated_accounts, "retrieve", dedicated.CVU)
+    assert type(account) is rayacash.DedicatedAccount
+    assert account.to_dict() == dedicated.ACCOUNT_ACTIVE
+    request = api.last
+    assert (request.method, str(request.url)) == ("GET", DEDICATED_ACCOUNT_URL)
+    assert request.content == b""
+    assert "content-type" not in request.headers
+    assert "idempotency-key" not in request.headers
+    assert request.headers["authorization"] == f"Bearer {TEST_KEY}"
+    assert account.last_response is not None
+    assert account.last_response.http_status == 200
+
+
+def test_dedicated_account_not_found(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Ajena, inexistente, con un CVU mal formado (acá, de 21 dígitos) o el CVU de un pago: el mismo
+    # 404, sin data.
+    api.add_error(
+        404, "DEDICATED_ACCOUNT_NOT_FOUND", dedicated.ERROR_MESSAGES["DEDICATED_ACCOUNT_NOT_FOUND"]
+    )
+    with pytest.raises(rayacash.NotFoundError) as info:
+        call(client.dedicated_accounts, "retrieve", dedicated.CVU[:-1])
+    assert type(info.value) is rayacash.NotFoundError
+    assert info.value.code == "DEDICATED_ACCOUNT_NOT_FOUND"
+    assert info.value.http_status == 404
+    assert info.value.message == "No encontramos esa cuenta dedicada."
+    assert info.value.data is None
+    assert info.value.param is None
+    assert api.last.url.path == f"/v1/dedicated_accounts/{dedicated.CVU[:-1]}"
+    assert len(api.requests) == 1
+
+
+@pytest.mark.parametrize("method", ["retrieve", "close"])
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("", "no puede estar vacío"),
+        ("   ", "no puede estar vacío"),
+        (".", r'no puede ser "\." ni "\.\."'),
+        ("..", r'no puede ser "\." ni "\.\."'),
+    ],
+)
+def test_dedicated_account_cvus_fail_before_sending(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    method: str,
+    value: str,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=rf"^cvu {message}\.$"):
+        call(client.dedicated_accounts, method, value)
+    assert api.requests == []
+
+
+def test_dedicated_account_cvus_are_strings_and_are_encoded(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Un CVU como número perdería los ceros del principio: TypeError sin mandar nada.
+    with pytest.raises(TypeError, match=r"^cvu tiene que ser un str, no int\.$"):
+        call(client.dedicated_accounts, "retrieve", int(dedicated.CVU))
+    # La DedicatedAccount entera tampoco: es un dict, no su CVU.
+    account = rayacash.DedicatedAccount.construct_from(dedicated.ACCOUNT_ACTIVE)
+    with pytest.raises(TypeError, match=r"^cvu tiene que ser un str, no DedicatedAccount\.$"):
+        call(client.dedicated_accounts, "close", account)
+    assert api.requests == []
+    # Los 22 dígitos no se validan acá: los responde la API (404). Viaja codificado.
+    api.add(200, dedicated.ACCOUNT_ACTIVE)
+    call(client.dedicated_accounts, "retrieve", "../balance")
+    assert api.last.url.raw_path == b"/v1/dedicated_accounts/..%2Fbalance"
+    api.add(200, dedicated.ACCOUNT_CLOSED)
+    call(client.dedicated_accounts, "close", "0000 1233")
+    assert api.last.url.raw_path == b"/v1/dedicated_accounts/0000%201233/close"
+
+
+def test_dedicated_account_close(client: rayacash.RayaClient, api: MockAPI, call: Caller) -> None:
+    api.add(200, dedicated.ACCOUNT_CLOSED)
+    account = call(
+        client.dedicated_accounts, "close", dedicated.CVU, idempotency_key=dedicated.CLOSE_KEY
+    )
+    assert type(account) is rayacash.DedicatedAccount
+    assert (account.status, account.closed_at, account.closed_by) == (
+        "closed",
+        "2026-10-24T18:40:00Z",
+        "account",
+    )
+    assert account.to_dict() == dedicated.ACCOUNT_CLOSED
+    request = api.last
+    assert (request.method, str(request.url)) == ("POST", f"{DEDICATED_ACCOUNT_URL}/close")
+    assert request.content == b""  # cerrar va sin body
+    assert "content-type" not in request.headers
+    assert request.headers["content-length"] == "0"
+    assert request.headers["authorization"] == f"Bearer {TEST_KEY}"
+    assert request.headers["idempotency-key"] == dedicated.CLOSE_KEY
+    assert account.last_response is not None
+    assert account.last_response.http_status == 200
+    assert account.last_response.idempotency_key == dedicated.CLOSE_KEY
+
+
+def test_dedicated_account_close_without_a_key_gets_one_per_call(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    for _ in range(2):
+        api.add(200, dedicated.ACCOUNT_CLOSED)
+        call(client.dedicated_accounts, "close", dedicated.CVU)
+    keys = [request.headers["idempotency-key"] for request in api.requests]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)
+    with pytest.raises(ValueError, match=r"^idempotency_key tiene que tener de 1 a 255"):
+        call(client.dedicated_accounts, "close", dedicated.CVU, idempotency_key="con espacios")
+    # Sin body: no hay parámetros para mandar.
+    with pytest.raises(TypeError, match="reason"):
+        call(client.dedicated_accounts, "close", dedicated.CVU, reason="baja")
+    assert len(api.requests) == 2
+
+
+def test_dedicated_account_close_is_final_and_repeating_it_changes_nothing(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    api.add(200, dedicated.ACCOUNT_CLOSED)
+    closed = call(client.dedicated_accounts, "close", dedicated.CVU)
+    # Cerrar una cuenta ya cerrada la devuelve como está.
+    api.add(200, dedicated.ACCOUNT_CLOSED)
+    again = call(client.dedicated_accounts, "close", dedicated.CVU)
+    assert again.to_dict() == closed.to_dict()
+    # Una que cerramos nosotros vuelve igual, con closed_by en raya.
+    api.add(200, dedicated.ACCOUNT_CLOSED_BY_RAYA)
+    by_raya = call(client.dedicated_accounts, "close", dedicated.CVU)
+    assert (by_raya.status, by_raya.closed_by) == ("closed", "raya")
+    path = f"/v1/dedicated_accounts/{dedicated.CVU}/close"
+    assert [request.url.path for request in api.requests] == [path] * 3
+
+
+def test_dedicated_account_retrieve_a_used_single_use_account(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Una de un solo uso, ya usada: closed, con closed_by en single_use y closed_at en cuándo
+    # aceptamos su transferencia.
+    api.add(200, dedicated.ACCOUNT_SINGLE_USE_USED)
+    account = call(client.dedicated_accounts, "retrieve", dedicated.SINGLE_USE_CVU)
+    assert type(account) is rayacash.DedicatedAccount
+    assert (account.status, account.single_use, account.closed_by) == (
+        "closed",
+        True,
+        "single_use",
+    )
+    assert account.closed_at == "2026-10-24T16:45:09Z"
+    assert account.to_dict() == dedicated.ACCOUNT_SINGLE_USE_USED
+    assert (api.last.method, str(api.last.url)) == (
+        "GET",
+        f"{DEDICATED_ACCOUNTS_URL}/{dedicated.SINGLE_USE_CVU}",
+    )
+
+
+def test_dedicated_account_close_a_used_single_use_account_returns_it_as_is(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    # Cerrar una de un solo uso que ya se usó responde 200 con la cuenta como está: closed_by
+    # sigue en single_use. Antes de usarse, se cierra como cualquiera (closed_by en account).
+    api.add(200, dedicated.ACCOUNT_SINGLE_USE_USED)
+    used = call(
+        client.dedicated_accounts,
+        "close",
+        dedicated.SINGLE_USE_CVU,
+        idempotency_key=dedicated.CLOSE_KEY,
+    )
+    assert (used.status, used.closed_by) == ("closed", "single_use")
+    assert used.to_dict() == dedicated.ACCOUNT_SINGLE_USE_USED
+    assert used.last_response is not None
+    assert used.last_response.http_status == 200
+    closed_before_use = {
+        **dedicated.ACCOUNT_SINGLE_USE_ACTIVE,
+        "status": "closed",
+        "closed_at": "2026-10-24T15:00:00Z",
+        "closed_by": "account",
+    }
+    api.add(200, closed_before_use)
+    unused = call(client.dedicated_accounts, "close", dedicated.SINGLE_USE_CVU)
+    assert (unused.status, unused.single_use, unused.closed_by) == ("closed", True, "account")
+    path = f"/v1/dedicated_accounts/{dedicated.SINGLE_USE_CVU}/close"
+    assert [request.url.path for request in api.requests] == [path] * 2
+    assert all(request.content == b"" for request in api.requests)
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "message", "cls"),
+    [
+        (
+            404,
+            "DEDICATED_ACCOUNT_NOT_FOUND",
+            dedicated.ERROR_MESSAGES["DEDICATED_ACCOUNT_NOT_FOUND"],
+            rayacash.NotFoundError,
+        ),
+        # La clave de un alta usada para cerrar (o al revés): es otra operación.
+        (409, "IDEMPOTENCY_KEY_REUSED", IDEMPOTENCY_KEY_REUSED_MESSAGE, rayacash.IdempotencyError),
+        (403, "API_NOT_ENABLED", API_NOT_ENABLED_MESSAGE, rayacash.PermissionDeniedError),
+    ],
+)
+def test_dedicated_account_close_errors_are_not_retried(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    sleeps: list[float],
+    status: int,
+    code: str,
+    message: str,
+    cls: type[rayacash.RayaError],
+) -> None:
+    api.add_error(status, code, message)
+    with pytest.raises(cls) as info:
+        call(
+            client.dedicated_accounts, "close", dedicated.CVU, idempotency_key=dedicated.CREATE_KEY
+        )
+    assert type(info.value) is cls
+    assert info.value.code == code
+    assert info.value.message == message
+    assert info.value.data is None
+    assert info.value.idempotency_key == dedicated.CREATE_KEY
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_dedicated_account_retrieve_takes_no_idempotency_key(
+    client: rayacash.RayaClient, api: MockAPI
+) -> None:
+    service: Any = client.dedicated_accounts  # llamadas que el type checker ya rechaza
+    with pytest.raises(TypeError, match="idempotency_key"):
+        service.retrieve(dedicated.CVU, idempotency_key="k")
+    assert api.requests == []
+
+
+def test_dedicated_account_each_post_without_a_key_gets_its_own(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    api.add(201, dedicated.ACCOUNT_ACTIVE)
+    call(client.dedicated_accounts, "create", **DEDICATED_CREATE_PARAMS)
+    api.add(200, dedicated.ACCOUNT_CLOSED)
+    call(client.dedicated_accounts, "close", dedicated.CVU)
+    keys = [request.headers["idempotency-key"] for request in api.requests]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)
+
+
+def test_dedicated_account_options_per_call(
+    client: rayacash.RayaClient, api: MockAPI, sleeps: list[float]
+) -> None:
+    api.add_error(503, "TEMPORARILY_UNAVAILABLE", headers={"Retry-After": "5"})
+    with pytest.raises(rayacash.APIError) as info:
+        client.dedicated_accounts.retrieve(
+            dedicated.CVU,
+            options={"api_key": OTHER_KEY, "timeout": 10, "max_network_retries": 0},
+        )
+    assert info.value.code == "TEMPORARILY_UNAVAILABLE"
+    assert api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    assert api.last.extensions["timeout"]["read"] == 10.0
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_dedicated_accounts_are_not_available_in_the_sandbox_yet(
+    api: MockAPI, call: Caller
+) -> None:
+    # Una clave de prueba llega a la API, que responde 403: las cuentas dedicadas dan de alta CVUs
+    # reales y todavía no están disponibles en el sandbox.
+    client = api.client(SANDBOX_KEY)
+    for method, args, kwargs in (
+        ("create", (), DEDICATED_CREATE_PARAMS),
+        ("retrieve", (dedicated.CVU,), {}),
+        ("close", (dedicated.CVU,), {}),
+    ):
+        api.add_error(
+            403, "SANDBOX_NOT_SUPPORTED", "Este endpoint todavía no está disponible en un sandbox."
+        )
+        with pytest.raises(rayacash.PermissionDeniedError) as info:
+            call(client.dedicated_accounts, method, *args, **kwargs)
+        assert info.value.code == "SANDBOX_NOT_SUPPORTED"
+        assert api.last.headers["authorization"] == f"Bearer {SANDBOX_KEY}"
+    assert len(api.requests) == 3

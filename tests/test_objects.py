@@ -12,11 +12,14 @@ import pytest
 import rayacash
 from rayacash._object_classes import OBJECT_CLASSES
 from rayacash._raya_object import convert_to_raya_object
+from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
 from tests.fixtures import (
     EVENT_PAYMENT_SUCCEEDED,
+    PAYMENT_OPEN_PENDING,
+    PAYMENT_OPEN_SUCCEEDED,
     PAYMENT_PENDING,
     PAYMENT_REFUNDED,
     PAYMENT_SUCCEEDED,
@@ -1126,3 +1129,362 @@ def test_event_hydrates_a_payment_with_its_merchant() -> None:
     assert payment.merchant == merchants.MERCHANT_ID
     assert payment.get("merchant") == merchants.MERCHANT_ID
     assert event.to_dict() == merchants.EVENT_PAYMENT_SUCCEEDED_WITH_MERCHANT
+
+
+def test_an_open_amount_payment_has_the_same_keys_and_amount_none_until_it_is_paid() -> None:
+    # Un pago de monto abierto no suma claves: amount va en su lugar, en None hasta que se paga.
+    for fixture in (PAYMENT_OPEN_PENDING, PAYMENT_OPEN_SUCCEEDED):
+        assert list(fixture) == PAYMENT_KEYS
+        assert list(convert_to_raya_object(fixture)) == PAYMENT_KEYS
+    pending = convert_to_raya_object(PAYMENT_OPEN_PENDING)
+    assert type(pending) is rayacash.Payment
+    assert pending.amount is None
+    assert pending.amount_received is None
+    paid = convert_to_raya_object(PAYMENT_OPEN_SUCCEEDED)
+    assert paid.amount == paid.amount_received == 2750.5
+
+
+@pytest.mark.parametrize(
+    ("event_type", "payment"),
+    [("payment.created", PAYMENT_OPEN_PENDING), ("payment.succeeded", PAYMENT_OPEN_SUCCEEDED)],
+)
+def test_event_hydrates_an_open_amount_payment(event_type: str, payment: dict[str, Any]) -> None:
+    # payment.created sale sin transferencia (amount en None); payment.succeeded, con lo que llegó.
+    body = {
+        "id": "evt_2hT6vN9qK4xB7mR1cW5zL8pJ",
+        "object": "event",
+        "type": event_type,
+        "api_version": "2026-10-23",
+        "created_at": "2026-10-24T14:12:09Z",
+        "livemode": True,
+        "data": {"object": payment},
+    }
+    event = rayacash.Event.construct_from(body)
+    hydrated = event.data.object
+    assert type(hydrated) is rayacash.Payment
+    assert hydrated.amount == payment["amount"]
+    assert hydrated.amount_received == payment["amount_received"]
+    assert event.to_dict() == body
+
+
+# --- Cuentas dedicadas: DedicatedAccount y DedicatedAccountTransfer -------------------------------
+
+# Las 14 claves de una cuenta dedicada, en el orden de la API: el mismo objeto al crearla, en el
+# GET, al cerrarla y en los eventos dedicated_account.created y dedicated_account.closed. Sin id:
+# la identifica su cvu. single_use va justo después de amount.
+DEDICATED_ACCOUNT_KEYS = [
+    "cvu",
+    "object",
+    "alias",
+    "holder_name",
+    "status",
+    "amount",
+    "single_use",
+    "currency",
+    "description",
+    "external_reference",
+    "metadata",
+    "created_at",
+    "closed_at",
+    "closed_by",
+]
+# Las 13 de una transferencia a una cuenta dedicada: el data.object de los eventos
+# dedicated_account.transfer_received y dedicated_account.transfer_returned.
+DEDICATED_ACCOUNT_TRANSFER_KEYS = [
+    "id",
+    "object",
+    "dedicated_account",
+    "status",
+    "amount",
+    "currency",
+    "payer",
+    "reference",
+    "external_reference",
+    "metadata",
+    "return_reason",
+    "created_at",
+    "returned_at",
+]
+DEDICATED_ACCOUNT_FIXTURES = [
+    dedicated.ACCOUNT_ACTIVE,
+    dedicated.ACCOUNT_CLOSED,
+    dedicated.ACCOUNT_CLOSED_BY_RAYA,
+    dedicated.ACCOUNT_ANY_AMOUNT,
+    dedicated.ACCOUNT_SINGLE_USE_ACTIVE,
+    dedicated.ACCOUNT_SINGLE_USE_USED,
+]
+DEDICATED_ACCOUNT_TRANSFER_FIXTURES = [
+    dedicated.TRANSFER_RECEIVED,
+    dedicated.TRANSFER_RETURNED,
+    dedicated.TRANSFER_FROM_RAYA,
+    dedicated.TRANSFER_UNREADABLE_AMOUNT,
+    dedicated.TRANSFER_SINGLE_USE_RECEIVED,
+]
+
+
+def test_dedicated_account_classes_are_registered_by_their_whole_object_name() -> None:
+    # "dedicated_account.transfer" lleva un punto: es una sola clave del registro, como
+    # "connect.order".
+    classes = {
+        "dedicated_account": rayacash.DedicatedAccount,
+        "dedicated_account.transfer": rayacash.DedicatedAccountTransfer,
+    }
+    for object_name, cls in classes.items():
+        assert OBJECT_CLASSES[object_name] is cls
+        assert object_name == cls.OBJECT_NAME
+        assert type(convert_to_raya_object({"object": object_name})) is cls
+    for object_name in ("dedicated_accounts", "dedicated", "dedicated_account.transfers"):
+        assert type(convert_to_raya_object({"object": object_name})) is rayacash.RayaObject
+
+
+def test_dedicated_account_classes_annotate_the_fields_of_the_api_in_order() -> None:
+    assert fields_of(rayacash.DedicatedAccount) == DEDICATED_ACCOUNT_KEYS
+    assert fields_of(rayacash.DedicatedAccountTransfer) == DEDICATED_ACCOUNT_TRANSFER_KEYS
+    assert fields_of(rayacash.DedicatedAccountTransfer.Payer) == ["name", "tax_id", "account"]
+    for fixture in DEDICATED_ACCOUNT_FIXTURES:
+        assert list(fixture) == DEDICATED_ACCOUNT_KEYS
+    for fixture in DEDICATED_ACCOUNT_TRANSFER_FIXTURES:
+        assert list(fixture) == DEDICATED_ACCOUNT_TRANSFER_KEYS
+    assert list(dedicated.TRANSFER_RECEIVED["payer"]) == ["name", "tax_id", "account"]
+
+
+def test_dedicated_account_fixtures_are_the_examples_of_the_api() -> None:
+    # El CVU de ejemplo (22 dígitos) en la cuenta y en sus transferencias, un alias de ejemplo que
+    # no puede existir (lleva guion bajo), ids dat_ con 24 letras o números, las Idempotency-Keys
+    # UUID v4 de los ejemplos y fechas ISO 8601 en UTC.
+    assert re.fullmatch(r"[0-9]{22}", dedicated.CVU)
+    assert dedicated.ACCOUNT_ACTIVE["cvu"] == dedicated.CVU
+    assert dedicated.ACCOUNT_ACTIVE["alias"] == dedicated.ALIAS
+    assert dedicated.ACCOUNT_ACTIVE["holder_name"] == dedicated.HOLDER_NAME
+    assert not re.fullmatch(r"[a-z0-9][a-z0-9.-]{4,18}[a-z0-9]", dedicated.ALIAS)
+    for fixture, transfer_id in (
+        (dedicated.TRANSFER_RECEIVED, dedicated.RECEIVED_ID),
+        (dedicated.TRANSFER_RETURNED, dedicated.RETURNED_ID),
+    ):
+        assert fixture["id"] == transfer_id
+        assert re.fullmatch(r"dat_[0-9A-Za-z]{24}", transfer_id)
+        assert fixture["dedicated_account"] == dedicated.CVU
+        assert fixture["payer"] == {
+            "name": "Juan Ejemplo",
+            "tax_id": dedicated.PAYER_TAX_ID,
+            "account": dedicated.PAYER_ACCOUNT,
+        }
+        # external_reference y metadata son los de la cuenta.
+        assert fixture["external_reference"] == dedicated.ACCOUNT_ACTIVE["external_reference"]
+        assert fixture["metadata"] == dedicated.ACCOUNT_ACTIVE["metadata"]
+    uuid_v4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+    for key in (dedicated.CREATE_KEY, dedicated.CLOSE_KEY):
+        assert re.fullmatch(uuid_v4, key)
+    iso_utc = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
+    for fixture in (
+        dedicated.ACCOUNT_CLOSED,
+        dedicated.TRANSFER_RETURNED,
+        dedicated.ACCOUNT_SINGLE_USE_USED,
+        dedicated.TRANSFER_SINGLE_USE_RECEIVED,
+    ):
+        for key in ("created_at", "closed_at", "returned_at"):
+            if fixture.get(key) is not None:
+                assert re.fullmatch(iso_utc, fixture[key]), key
+    # La de un solo uso es otra cuenta (otro CVU de ejemplo y otro alias que no puede existir).
+    # Su transferencia es suya: la aceptamos en el mismo momento en que se cerró.
+    used = dedicated.ACCOUNT_SINGLE_USE_USED
+    assert re.fullmatch(r"[0-9]{22}", dedicated.SINGLE_USE_CVU)
+    assert dedicated.SINGLE_USE_CVU != dedicated.CVU
+    assert (used["cvu"], used["alias"]) == (dedicated.SINGLE_USE_CVU, dedicated.SINGLE_USE_ALIAS)
+    assert not re.fullmatch(r"[a-z0-9][a-z0-9.-]{4,18}[a-z0-9]", dedicated.SINGLE_USE_ALIAS)
+    transfer = dedicated.TRANSFER_SINGLE_USE_RECEIVED
+    assert transfer["id"] == dedicated.SINGLE_USE_RECEIVED_ID
+    assert re.fullmatch(r"dat_[0-9A-Za-z]{24}", dedicated.SINGLE_USE_RECEIVED_ID)
+    assert transfer["dedicated_account"] == dedicated.SINGLE_USE_CVU
+    assert (transfer["status"], transfer["amount"]) == ("received", used["amount"])
+    assert (transfer["external_reference"], transfer["metadata"]) == (
+        used["external_reference"],
+        used["metadata"],
+    )
+    assert transfer["created_at"] == used["closed_at"]
+    assert list(dedicated.CREATE_BODY_SINGLE_USE) == [
+        "amount",
+        "single_use",
+        "description",
+        "external_reference",
+        "metadata",
+    ]
+
+
+def test_dedicated_account_values_stay_as_raw_json_in_their_order() -> None:
+    account = convert_to_raya_object(dedicated.ACCOUNT_ACTIVE)
+    assert type(account) is rayacash.DedicatedAccount
+    assert list(account) == DEDICATED_ACCOUNT_KEYS
+    assert account.amount == 45000
+    assert type(account.amount) is int
+    assert account.single_use is False  # recibe hasta que se cierra
+    assert type(account.metadata) is dict
+    assert account.to_dict() == dedicated.ACCOUNT_ACTIVE
+    assert json.loads(json.dumps(account)) == dedicated.ACCOUNT_ACTIVE
+    assert json.loads(str(account)) == dedicated.ACCOUNT_ACTIVE
+    # Sin id: el repr muestra el object y el CVU queda en el JSON.
+    assert repr(account).startswith("<DedicatedAccount dedicated_account at 0x")
+    assert dedicated.CVU in repr(account)
+    # Sin amount, sin alias y sin textos: None, y metadata siempre un objeto.
+    any_amount = convert_to_raya_object(dedicated.ACCOUNT_ANY_AMOUNT)
+    assert (any_amount.amount, any_amount.alias, any_amount.metadata) == (None, None, {})
+    assert (any_amount.description, any_amount.external_reference) == (None, None)
+    closed = convert_to_raya_object(dedicated.ACCOUNT_CLOSED_BY_RAYA)
+    assert (closed.status, closed.closed_by) == ("closed", "raya")
+
+
+def test_a_single_use_dedicated_account_before_and_after_its_transfer() -> None:
+    # single_use es un bool (nunca None), justo después de amount. Recién creada está active; con
+    # la primera transferencia que aceptamos se cierra sola: closed_by en single_use y closed_at,
+    # cuando la aceptamos.
+    fresh = convert_to_raya_object(dedicated.ACCOUNT_SINGLE_USE_ACTIVE)
+    assert type(fresh) is rayacash.DedicatedAccount
+    assert fresh.single_use is True
+    assert (fresh.status, fresh.closed_at, fresh.closed_by) == ("active", None, None)
+    used = convert_to_raya_object(dedicated.ACCOUNT_SINGLE_USE_USED)
+    assert type(used) is rayacash.DedicatedAccount
+    assert list(used) == DEDICATED_ACCOUNT_KEYS
+    assert used.single_use is True
+    assert (used.status, used.closed_at, used.closed_by) == (
+        "closed",
+        "2026-10-24T16:45:09Z",
+        "single_use",
+    )
+    assert (used.cvu, used.alias, used.amount) == (
+        dedicated.SINGLE_USE_CVU,
+        dedicated.SINGLE_USE_ALIAS,
+        45000,
+    )
+    assert used.description == "Pago único del cliente 9031"
+    assert used.to_dict() == dedicated.ACCOUNT_SINGLE_USE_USED
+    assert json.loads(json.dumps(used)) == dedicated.ACCOUNT_SINGLE_USE_USED
+    # En el JSON vuelve como un booleano: true, nunca 1.
+    assert '"single_use": true' in json.dumps(used)
+    restored = pickle.loads(pickle.dumps(used))
+    assert type(restored) is rayacash.DedicatedAccount
+    assert restored.single_use is True
+
+
+def test_dedicated_account_metadata_keys_are_yours() -> None:
+    # metadata es un dict común, en la cuenta y en sus transferencias: sus claves no se convierten,
+    # aunque una se llame object.
+    metadata = {"items": "a", "keys": "b", "object": "dedicated_account"}
+    account = convert_to_raya_object({**dedicated.ACCOUNT_ACTIVE, "metadata": metadata})
+    transfer = convert_to_raya_object({**dedicated.TRANSFER_RECEIVED, "metadata": metadata})
+    for obj in (account, transfer):
+        assert type(obj.metadata) is dict
+        assert obj.metadata == metadata
+
+
+def test_dedicated_account_close_is_a_method_and_not_a_field() -> None:
+    # close y close_async son métodos: un campo con ese nombre se lee con [].
+    account = convert_to_raya_object({**dedicated.ACCOUNT_ACTIVE, "close": "valor"})
+    assert callable(account.close)
+    assert callable(account.close_async)
+    assert account["close"] == "valor"
+    for method in ("close", "close_async", "create", "retrieve"):
+        assert method not in fields_of(rayacash.DedicatedAccount)
+    # No es el close de un archivo ni el del RayaClient: no hay un close en dict.
+    assert not hasattr(dict, "close")
+
+
+def test_dedicated_account_unknown_fields_and_values_pass() -> None:
+    # status, return_reason y closed_by pueden sumar valores: llegan tal cual, como un campo nuevo.
+    data = {
+        **dedicated.ACCOUNT_ACTIVE,
+        "status": "suspended",
+        "closed_by": "compliance",
+        "nuevo_campo": {"a": 1},
+    }
+    account = convert_to_raya_object(data)
+    assert (account.status, account.closed_by) == ("suspended", "compliance")
+    assert account["nuevo_campo"] == {"a": 1}
+    assert account.to_dict() == data
+    transfer_data = {
+        **dedicated.TRANSFER_RETURNED,
+        "status": "held",
+        "return_reason": "nuevo_motivo",
+        "nuevo_campo": 1,
+    }
+    transfer = convert_to_raya_object(transfer_data)
+    assert (transfer.status, transfer.return_reason) == ("held", "nuevo_motivo")
+    assert transfer.to_dict() == transfer_data
+
+
+def test_dedicated_account_closed_by_is_an_open_string() -> None:
+    # closed_by (account, raya, single_use y los que se sumen) está anotado como str, como status:
+    # con un Literal cerrado, mypy --strict no dejaría comparar con un valor nuevo. Por eso no se
+    # exporta un DedicatedAccountClosedBy. single_use es un bool, nunca None.
+    annotations = vars(rayacash.DedicatedAccount)["__annotations__"]
+    assert annotations["status"] == "str"
+    assert annotations["closed_by"] == "str | None"
+    assert annotations["single_use"] == "bool"
+    assert not hasattr(rayacash, "DedicatedAccountClosedBy")
+    assert "DedicatedAccountClosedBy" not in rayacash.__all__
+
+
+def test_dedicated_account_transfer_nested_objects() -> None:
+    transfer = convert_to_raya_object(dedicated.TRANSFER_RECEIVED)
+    assert type(transfer) is rayacash.DedicatedAccountTransfer
+    assert transfer.object == "dedicated_account.transfer"
+    assert type(transfer.payer) is rayacash.DedicatedAccountTransfer.Payer
+    assert (transfer.payer.name, transfer.payer.tax_id, transfer.payer.account) == (
+        "Juan Ejemplo",
+        dedicated.PAYER_TAX_ID,
+        dedicated.PAYER_ACCOUNT,
+    )
+    assert (transfer.status, transfer.amount, transfer.currency) == ("received", 45000, "ARS")
+    assert (transfer.return_reason, transfer.returned_at) == (None, None)
+    assert transfer.to_dict() == dedicated.TRANSFER_RECEIVED
+    assert repr(transfer).startswith(
+        f"<DedicatedAccountTransfer dedicated_account.transfer id={dedicated.RECEIVED_ID} at 0x"
+    )
+    # No es un pago ni una transferencia de tu cuenta: no aparece en payments ni en transfers.
+    assert not isinstance(transfer, (rayacash.Payment, rayacash.Transfer))
+    returned = convert_to_raya_object(dedicated.TRANSFER_RETURNED)
+    assert (returned.status, returned.return_reason, returned.returned_at) == (
+        "returned",
+        "amount_mismatch",
+        "2026-10-24T15:04:12Z",
+    )
+    # Un importe que no pudimos leer viene en None, como un payer sin datos; desde una cuenta de
+    # Raya, sin reference.
+    unreadable = convert_to_raya_object(dedicated.TRANSFER_UNREADABLE_AMOUNT)
+    assert (unreadable.amount, unreadable.payer) == (None, None)
+    assert unreadable.return_reason == "amount_not_supported"
+    assert convert_to_raya_object(dedicated.TRANSFER_FROM_RAYA).reference is None
+    restored = pickle.loads(pickle.dumps(transfer))
+    assert type(restored.payer) is rayacash.DedicatedAccountTransfer.Payer
+
+
+def test_dedicated_account_pickle_copy_and_deepcopy() -> None:
+    account = convert_to_raya_object(dedicated.ACCOUNT_CLOSED)
+    restored = pickle.loads(pickle.dumps(account))
+    assert type(restored) is rayacash.DedicatedAccount
+    assert restored == account
+    assert restored._requestor is None
+    deep = copy.deepcopy(account)
+    assert type(deep) is rayacash.DedicatedAccount
+    deep["metadata"]["cliente_id"] = "otro"
+    assert account.metadata == {"cliente_id": "8812"}
+    assert type(copy.copy(account)) is rayacash.DedicatedAccount
+
+
+@pytest.mark.parametrize(
+    ("event", "cls"),
+    [
+        (dedicated.EVENT_ACCOUNT_CREATED, rayacash.DedicatedAccount),
+        (dedicated.EVENT_TRANSFER_RECEIVED, rayacash.DedicatedAccountTransfer),
+        (dedicated.EVENT_TRANSFER_RETURNED, rayacash.DedicatedAccountTransfer),
+        (dedicated.EVENT_ACCOUNT_CLOSED, rayacash.DedicatedAccount),
+    ],
+    ids=["created", "transfer_received", "transfer_returned", "closed"],
+)
+def test_event_hydrates_dedicated_account_objects(
+    event: dict[str, Any], cls: type[rayacash.RayaObject]
+) -> None:
+    hydrated = rayacash.Event.construct_from(event)
+    assert hydrated.type == event["type"]
+    assert hydrated.livemode is True
+    assert type(hydrated.data.object) is cls
+    assert hydrated.to_dict() == event

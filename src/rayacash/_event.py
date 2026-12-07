@@ -5,6 +5,8 @@ from typing import ClassVar
 from typing_extensions import Literal
 
 from rayacash._connect_order import ConnectOrder
+from rayacash._dedicated_account import DedicatedAccount
+from rayacash._dedicated_account_transfer import DedicatedAccountTransfer
 from rayacash._identity_verification import IdentityVerification
 from rayacash._invoice import Invoice
 from rayacash._payment import Payment
@@ -16,7 +18,9 @@ from rayacash._transfer import Transfer
 
 #: Los tipos de evento que existen hoy. Pueden sumarse otros: tu código tiene que ignorarlos.
 #: Los ``connect.order.*`` (Raya Connect) le llegan al dueño de la app; la cuenta conectada
-#: recibe sus ``payment.*``. Los ``identity.verification.*`` (Identidad) avisan cuando una
+#: recibe sus ``payment.*``. Los ``dedicated_account.*`` (cuentas dedicadas) avisan cuando creás o
+#: se cierra una cuenta dedicada y cuando aceptamos o devolvemos una transferencia a una de
+#: ellas (son el registro). Los ``identity.verification.*`` (Identidad) avisan cuando una
 #: verificación llega a un estado final. Los ``invoice.*`` (Facturador) avisan cuando ARCA emitió
 #: una factura tuya o la rechazó, o cuando no pudimos emitirla. Los ``psp.*`` (Raya PSP, solo con
 #: Raya PSP aprobado) avisan los cambios de los clientes de tu empresa, sus transferencias y los
@@ -32,6 +36,10 @@ EventType = Literal[
     "payment.succeeded",
     "payment.failed",
     "payment.refunded",
+    "dedicated_account.created",
+    "dedicated_account.transfer_received",
+    "dedicated_account.transfer_returned",
+    "dedicated_account.closed",
     "connect.order.created",
     "connect.order.succeeded",
     "connect.order.failed",
@@ -67,7 +75,8 @@ EventType = Literal[
 class Event(RayaObject):
     """Un evento de webhook. Armalo con ``rayacash.Webhook.construct_event(...)``.
 
-    ``event.data.object`` es el ``Transfer``, el ``Payment``, el ``ConnectOrder``, la
+    ``event.data.object`` es el ``Transfer``, el ``Payment``, la ``DedicatedAccount`` o la
+    ``DedicatedAccountTransfer`` (cuentas dedicadas), el ``ConnectOrder``, la
     ``IdentityVerification`` (siempre con ``person`` en ``None``), la ``Invoice`` (Facturador) o, en
     Raya PSP, el ``PspCustomer``, el ``PspTransfer`` o el ``PspDocumentRequest``, tal como estaba
     cuando ocurrió el evento. ``webhook.test`` (el botón «Enviar evento de prueba») trae
@@ -82,6 +91,8 @@ class Event(RayaObject):
         object: (
             Transfer
             | Payment
+            | DedicatedAccount
+            | DedicatedAccountTransfer
             | ConnectOrder
             | IdentityVerification
             | Invoice

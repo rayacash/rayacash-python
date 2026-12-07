@@ -10,6 +10,7 @@ from typing_extensions import Self, deprecated
 
 from rayacash._balance_service import BalanceService
 from rayacash._connect_order_service import ConnectService
+from rayacash._dedicated_account_service import DedicatedAccountService
 from rayacash._deprecated import warn_deprecated
 from rayacash._encoding import encode_query
 from rayacash._event import Event
@@ -95,6 +96,11 @@ class RayaClient:
     de alta (cada una con su descriptor) y ``client.payments.create(..., merchant=…)`` crea el
     pago con un CVU a nombre de ese descriptor, también con tu clave secreta.
 
+    Para darle un CVU fijo a cada cliente que te paga, ``client.dedicated_accounts`` crea cuentas
+    dedicadas (cada una con su CVU y su alias) y te avisamos por webhook cada transferencia que
+    aceptamos o devolvemos, también con tu clave secreta. ``client.dedicated_accounts.close(cvu)``
+    cierra una cuenta dedicada; ``client.close()`` cierra las conexiones del cliente.
+
     Para verificar la identidad de tus clientes (Identidad), ``client.identity.verifications``, con
     tu clave secreta.
 
@@ -127,6 +133,7 @@ class RayaClient:
     balance: BalanceService
     transfers: TransferService
     payments: PaymentService
+    dedicated_accounts: DedicatedAccountService
     oauth: OAuthService
     users: UserService
     connect: ConnectService
@@ -171,6 +178,7 @@ class RayaClient:
         self.balance = BalanceService(self._requestor)
         self.transfers = TransferService(self._requestor)
         self.payments = PaymentService(self._requestor)
+        self.dedicated_accounts = DedicatedAccountService(self._requestor)
         self.oauth = OAuthService(self._requestor)
         self.users = UserService(self._requestor)
         self.connect = ConnectService(self._requestor)

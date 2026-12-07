@@ -8,6 +8,7 @@ from typing_extensions import get_args
 
 import rayacash
 from rayacash import _webhook
+from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_psp as psp
 from tests.fixtures import (
@@ -456,4 +457,120 @@ def test_event_type_lists_the_psp_events() -> None:
         "checkout.succeeded",
         "checkout.failed",
         "checkout.refunded",
+    )
+
+
+# --- Cuentas dedicadas: los eventos dedicated_account.* -----------------------------------------
+
+# Los 4 tipos, en el orden del catálogo de la API (webhooks/events.py, grupo «Cuentas dedicadas»,
+# justo después del de los pagos), con el data.object de cada uno y el status que trae.
+DEDICATED_ACCOUNT_EVENTS: list[tuple[str, dict[str, Any], type[rayacash.RayaObject], str]] = [
+    ("dedicated_account.created", dedicated.ACCOUNT_ACTIVE, rayacash.DedicatedAccount, "active"),
+    (
+        "dedicated_account.transfer_received",
+        dedicated.TRANSFER_RECEIVED,
+        rayacash.DedicatedAccountTransfer,
+        "received",
+    ),
+    (
+        "dedicated_account.transfer_returned",
+        dedicated.TRANSFER_RETURNED,
+        rayacash.DedicatedAccountTransfer,
+        "returned",
+    ),
+    ("dedicated_account.closed", dedicated.ACCOUNT_CLOSED, rayacash.DedicatedAccount, "closed"),
+]
+
+
+@pytest.mark.parametrize(
+    ("event_type", "obj", "cls", "status"),
+    DEDICATED_ACCOUNT_EVENTS,
+    ids=[name for name, _, _, _ in DEDICATED_ACCOUNT_EVENTS],
+)
+def test_construct_event_with_a_dedicated_account_object(
+    event_type: str, obj: dict[str, Any], cls: type[rayacash.RayaObject], status: str
+) -> None:
+    data = dedicated.event("evt_6Pw3Kz8Nd1Vq5Hx2Rm9Tb4Lc", event_type, obj)
+    body = json.dumps(data).encode()
+    header = rayacash.WebhookSignature.generate_header(body, WEBHOOK_SECRET)
+    event = rayacash.Webhook.construct_event(body, header, WEBHOOK_SECRET)
+    assert type(event) is rayacash.Event
+    assert event.type == event_type
+    assert type(event.data.object) is cls
+    assert event.data.object["object"] == cls.OBJECT_NAME
+    assert event.data.object["status"] == status
+    assert event.livemode is True  # las cuentas dedicadas no existen en un sandbox
+    assert event.to_dict() == data
+
+
+def test_a_dedicated_account_transfer_event_brings_the_payer_and_the_reason() -> None:
+    for event_data, reason in (
+        (dedicated.EVENT_TRANSFER_RECEIVED, None),
+        (dedicated.EVENT_TRANSFER_RETURNED, "amount_mismatch"),
+    ):
+        body = json.dumps(event_data).encode()
+        header = rayacash.WebhookSignature.generate_header(body, WEBHOOK_SECRET)
+        transfer = rayacash.Webhook.construct_event(body, header, WEBHOOK_SECRET).data.object
+        assert isinstance(transfer, rayacash.DedicatedAccountTransfer)
+        assert transfer.return_reason == reason
+        assert transfer.dedicated_account == dedicated.CVU
+        assert transfer.payer is not None
+        assert type(transfer.payer) is rayacash.DedicatedAccountTransfer.Payer
+        assert transfer.payer.tax_id == dedicated.PAYER_TAX_ID
+        # Para deduplicar: el id de la transferencia (dat_…), no el del evento.
+        assert transfer.id.startswith("dat_")
+        # external_reference y metadata son los de la cuenta.
+        assert (transfer.external_reference, transfer.metadata) == (
+            "cliente-8812",
+            {"cliente_id": "8812"},
+        )
+
+
+def test_event_type_lists_the_dedicated_account_events() -> None:
+    names = get_args(rayacash.EventType)
+    assert [name for name in names if name.startswith("dedicated_account.")] == [
+        name for name, _, _, _ in DEDICATED_ACCOUNT_EVENTS
+    ]
+    # Justo después de los payment.* y antes de los connect.order.*.
+    created = names.index("dedicated_account.created")
+    assert names[created - 1] == "payment.refunded"
+    assert names[created : created + 4] == tuple(name for name, _, _, _ in DEDICATED_ACCOUNT_EVENTS)
+    assert names[created + 4] == "connect.order.created"
+    assert len(names) == len(set(names))
+
+
+@pytest.mark.parametrize("closed_first", [False, True], ids=["received-primero", "closed-primero"])
+def test_a_used_single_use_dedicated_account_sends_its_transfer_and_its_closing(
+    closed_first: bool,
+) -> None:
+    # Una cuenta de un solo uso se cierra sola con la primera transferencia que aceptamos: llegan
+    # dedicated_account.transfer_received y dedicated_account.closed, en cualquier orden, sin
+    # tipos de evento nuevos. El cierre trae la cuenta con closed_by en single_use y closed_at en
+    # el momento en que aceptamos la transferencia.
+    pair = [dedicated.EVENT_SINGLE_USE_TRANSFER_RECEIVED, dedicated.EVENT_SINGLE_USE_CLOSED]
+    if closed_first:
+        pair.reverse()
+    received: dict[str, Any] = {}
+    for data in pair:
+        body = json.dumps(data).encode()
+        header = rayacash.WebhookSignature.generate_header(body, WEBHOOK_SECRET)
+        event = rayacash.Webhook.construct_event(body, header, WEBHOOK_SECRET)
+        assert event.to_dict() == data
+        received[event.type] = event.data.object
+    assert set(received) == {"dedicated_account.transfer_received", "dedicated_account.closed"}
+    transfer = received["dedicated_account.transfer_received"]
+    account = received["dedicated_account.closed"]
+    assert type(transfer) is rayacash.DedicatedAccountTransfer
+    assert type(account) is rayacash.DedicatedAccount
+    assert (transfer.status, transfer.dedicated_account) == ("received", account.cvu)
+    assert (account.status, account.single_use, account.closed_by) == (
+        "closed",
+        True,
+        "single_use",
+    )
+    assert account.closed_at == transfer.created_at
+    assert transfer.id == dedicated.SINGLE_USE_RECEIVED_ID
+    assert (transfer.external_reference, transfer.metadata) == (
+        account.external_reference,
+        account.metadata,
     )

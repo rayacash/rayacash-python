@@ -65,6 +65,23 @@ SANDBOX_PAYMENT_FAILED: dict[str, Any] = {
     "failure_code": "amount_mismatch",
 }
 
+# Un pago de prueba de monto abierto (creado sin amount): checkout_url sigue en /sandbox/pay/<id>
+# (el sandbox gana). Se simula con un amount, que queda como amount y amount_received.
+SANDBOX_PAYMENT_OPEN_PENDING: dict[str, Any] = {
+    **SANDBOX_PAYMENT_PENDING,
+    "amount": None,
+    "description": "Donación",
+}
+
+SANDBOX_PAYMENT_OPEN_SUCCEEDED: dict[str, Any] = {
+    **SANDBOX_PAYMENT_OPEN_PENDING,
+    "status": "succeeded",
+    "amount": 1500.5,
+    "amount_received": 1500.5,
+    "payer": SANDBOX_PAYER,
+    "paid_at": "2026-11-11T14:43:02Z",
+}
+
 # Simulado con más (amount=4000): succeeded, con amount_received en lo simulado.
 SANDBOX_PAYMENT_OVERPAID: dict[str, Any] = {**SANDBOX_PAYMENT_SUCCEEDED, "amount_received": 4000}
 

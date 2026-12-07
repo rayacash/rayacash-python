@@ -149,8 +149,10 @@ class _RefundAsyncMethod:
 class Payment(RayaObject):
     """Un cobro único por transferencia bancaria, con un CVU y un alias exclusivos.
 
-    Entregá el pedido solo cuando ``status`` es ``succeeded``. Mientras está ``pending``, el CVU
-    y el alias son exclusivos de este pago; cuando deja de estarlo, dejá de mostrarlos.
+    Entregá el pedido solo cuando ``status`` es ``succeeded``. En un pago de monto abierto (creado
+    sin ``amount``), cualquier transferencia lo deja ``succeeded``: antes de entregar, mirá
+    también ``amount_received``. Mientras está ``pending``, el CVU y el alias son exclusivos de
+    este pago; cuando deja de estarlo, dejá de mostrarlos.
     """
 
     OBJECT_NAME = "payment"
@@ -181,8 +183,11 @@ class Payment(RayaObject):
     object: Literal["payment"]
     #: ``pending``, ``succeeded``, ``failed``, ``expired`` o ``refunded`` (pueden sumarse valores).
     status: PaymentStatus
-    #: Cuánto tiene que transferir quien paga, en pesos.
-    amount: float
+    #: Cuánto tiene que transferir quien paga, en pesos. ``None`` en un pago de monto abierto
+    #: (creado sin ``amount``, con la API o con un link de pago de monto abierto) mientras no llega
+    #: la transferencia (``pending`` o ``expired``); cuando llega, es lo recibido, igual a
+    #: ``amount_received``.
+    amount: float | None
     #: Cuánto recibimos (``None`` hasta que llega una transferencia).
     amount_received: float | None
     #: Siempre ``"ARS"``.
@@ -200,7 +205,8 @@ class Payment(RayaObject):
     #: dashboard), el pago no lo trae: leelo con ``payment.get("merchant")`` (``payment.merchant``
     #: levanta ``AttributeError`` si falta).
     merchant: str | None
-    #: ``amount_mismatch`` si transfirieron de menos; ``None`` si no falló.
+    #: ``amount_mismatch`` si transfirieron de menos (nunca en un pago de monto abierto); ``None``
+    #: si no falló.
     failure_code: Literal["amount_mismatch"] | None
     #: Tus pares clave-valor (un dict común). ``{}`` si no mandaste ninguno.
     metadata: dict[str, str]
@@ -220,7 +226,7 @@ class Payment(RayaObject):
     def create(
         cls,
         *,
-        amount: Amount,
+        amount: Amount | None = None,
         description: str | None = None,
         external_reference: str | None = None,
         return_url: str | None = None,
@@ -230,7 +236,8 @@ class Payment(RayaObject):
         options: RequestOptions | None = None,
     ) -> Payment:
         """Crea un pago con un CVU exclusivo. Usá un timeout de al menos 60 s (es el default).
-        Con ``merchant`` (el ``id`` de uno de tus merchants), a nombre de su descriptor."""
+        Con ``merchant`` (el ``id`` de uno de tus merchants), a nombre de su descriptor; sin
+        ``amount``, de monto abierto."""
         return _service().create(
             amount=amount,
             description=description,
@@ -246,7 +253,7 @@ class Payment(RayaObject):
     async def create_async(
         cls,
         *,
-        amount: Amount,
+        amount: Amount | None = None,
         description: str | None = None,
         external_reference: str | None = None,
         return_url: str | None = None,

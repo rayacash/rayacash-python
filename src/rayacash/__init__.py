@@ -19,6 +19,11 @@ Merchants (cobrar a nombre de las empresas que son tus clientes, con tu clave se
     )
     payment = client.payments.create(amount=15000, merchant=merchant.id)  # CVU a su nombre
 
+Cuentas dedicadas (un CVU fijo para cada cliente que te paga, con tu clave secreta)::
+
+    account = client.dedicated_accounts.create(amount=45000, external_reference="cliente-8812")
+    print(account.cvu, account.alias)  # lo que le mostrás a tu cliente
+
 Raya Connect (cobrar a nombre de otra cuenta con tu comisión)::
 
     token = client.oauth.token(client_id, client_secret, code, redirect_uri)
@@ -69,9 +74,10 @@ from rayacash._version import VERSION
 __version__ = VERSION
 
 # --- Configuración del estilo global -------------------------------------------------------
-# Solo la usan rayacash.Balance / Transfer / Payment / Merchant / OAuth / User / ConnectOrder /
-# ConnectPayout / IdentityVerification / PspCustomer / PspTransfer / PspBalance / Invoice. Un
-# RayaClient tiene la suya, salvo el logging (log y RAYA_LOG), que vale para todo el proceso.
+# Solo la usan rayacash.Balance / Transfer / Payment / Merchant / DedicatedAccount / OAuth / User /
+# ConnectOrder / ConnectPayout / IdentityVerification / PspCustomer / PspTransfer / PspBalance /
+# Invoice. Un RayaClient tiene la suya, salvo el logging (log y RAYA_LOG), que vale para todo el
+# proceso.
 
 #: Tu clave secreta (raya_sk_live_…) o el access_token de una cuenta conectada (raya_at_live_…);
 #: en un sandbox, sus pares de prueba (raya_sk_test_… o raya_at_test_…). Si es None, se lee de la
@@ -105,6 +111,8 @@ from rayacash._balance import Balance  # noqa: E402
 from rayacash._client import RayaClient  # noqa: E402
 from rayacash._connect_order import ConnectOrder, ConnectOrderStatus  # noqa: E402
 from rayacash._connect_payout import ConnectPayout, ConnectPayoutStatus  # noqa: E402
+from rayacash._dedicated_account import DedicatedAccount  # noqa: E402
+from rayacash._dedicated_account_transfer import DedicatedAccountTransfer  # noqa: E402
 from rayacash._deprecated import warn_deprecated as _warn_deprecated  # noqa: E402
 from rayacash._encoding import Amount  # noqa: E402
 from rayacash._error import (  # noqa: E402
@@ -211,6 +219,8 @@ __all__ = [
     "ConnectOrderStatus",
     "ConnectPayout",
     "ConnectPayoutStatus",
+    "DedicatedAccount",
+    "DedicatedAccountTransfer",
     "Event",
     "EventType",
     "IdempotencyError",

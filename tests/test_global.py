@@ -12,6 +12,7 @@ import pytest
 
 import rayacash
 from rayacash._requestor import HTTPClientManager
+from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
@@ -19,6 +20,7 @@ from tests.fixtures import (
     BALANCE,
     EVENT_PAYMENT_SUCCEEDED,
     PAYMENT_ID,
+    PAYMENT_OPEN_PENDING,
     PAYMENT_PENDING,
     PAYMENT_REFUNDED,
     PAYMENT_SUCCEEDED,
@@ -113,6 +115,19 @@ def test_every_endpoint(global_api: MockAPI, call: Caller) -> None:
     assert call(rayacash.Payment, "refund", PAYMENT_ID, idempotency_key="r-1").status == "refunded"
     assert api.last.url.path == f"/v1/payments/{PAYMENT_ID}/refund"
     assert api.last.headers["idempotency-key"] == "r-1"
+
+
+def test_payment_create_without_an_amount(global_api: MockAPI, call: Caller) -> None:
+    # Un pago de monto abierto, también en el estilo global: amount no viaja.
+    global_api.add(201, PAYMENT_OPEN_PENDING)
+    payment = call(rayacash.Payment, "create", idempotency_key="donacion-731-pago")
+    assert global_api.last.content == b"{}"
+    assert global_api.last.headers["idempotency-key"] == "donacion-731-pago"
+    assert type(payment) is rayacash.Payment
+    assert payment.amount is None
+    global_api.add(201, PAYMENT_OPEN_PENDING)
+    call(rayacash.Payment, "create", amount=None, external_reference="donacion-731")
+    assert json.loads(global_api.last.content) == {"external_reference": "donacion-731"}
 
 
 def test_instance_refund(global_api: MockAPI, call: Caller) -> None:
@@ -1050,5 +1065,206 @@ def test_merchant_without_any_key(api: MockAPI, call: Caller) -> None:
     ):
         with pytest.raises(rayacash.AuthenticationError) as info:
             call(rayacash.Merchant, method, *args, **kwargs)
+        assert info.value.code == "API_KEY_MISSING"
+    assert api.requests == []
+
+
+# --- Cuentas dedicadas: rayacash.DedicatedAccount, con la clave secreta --------------------------
+
+DEDICATED_ACCOUNT_PATH = f"/v1/dedicated_accounts/{dedicated.CVU}"
+
+
+def test_dedicated_account_endpoints(global_api: MockAPI, call: Caller) -> None:
+    api = global_api
+    api.add(201, dedicated.ACCOUNT_ACTIVE)
+    account = call(
+        rayacash.DedicatedAccount,
+        "create",
+        metadata={"cliente_id": "8812"},
+        external_reference="cliente-8812",
+        description="Cuenta del cliente 8812",
+        amount=45000,
+        idempotency_key=dedicated.CREATE_KEY,
+    )
+    assert type(account) is rayacash.DedicatedAccount
+    assert (api.last.method, api.last.url.path) == ("POST", "/v1/dedicated_accounts")
+    assert list(json.loads(api.last.content).items()) == list(dedicated.CREATE_BODY.items())
+    assert api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+    assert api.last.headers["idempotency-key"] == dedicated.CREATE_KEY
+
+    api.add(200, dedicated.ACCOUNT_ACTIVE)
+    assert call(rayacash.DedicatedAccount, "retrieve", dedicated.CVU).status == "active"
+    assert (api.last.method, api.last.url.path) == ("GET", DEDICATED_ACCOUNT_PATH)
+    assert "idempotency-key" not in api.last.headers
+
+    # close desde la clase, con el CVU (desde una cuenta, account.close()).
+    api.add(200, dedicated.ACCOUNT_CLOSED)
+    closed = call(
+        rayacash.DedicatedAccount, "close", dedicated.CVU, idempotency_key=dedicated.CLOSE_KEY
+    )
+    assert type(closed) is rayacash.DedicatedAccount
+    assert (closed.status, closed.closed_by) == ("closed", "account")
+    assert (api.last.method, api.last.url.path) == ("POST", f"{DEDICATED_ACCOUNT_PATH}/close")
+    assert api.last.content == b""
+    assert api.last.headers["idempotency-key"] == dedicated.CLOSE_KEY
+
+
+def test_dedicated_account_static_forms_without_a_key(global_api: MockAPI, call: Caller) -> None:
+    # Sin idempotency_key, un UUID v4 por llamada, como en el cliente. Sin nada, el body es {}.
+    global_api.add(201, dedicated.ACCOUNT_ANY_AMOUNT)
+    call(rayacash.DedicatedAccount, "create")
+    assert global_api.last.content == b"{}"
+    global_api.add(200, dedicated.ACCOUNT_CLOSED)
+    call(rayacash.DedicatedAccount, "close", dedicated.CVU)
+    keys = [request.headers["idempotency-key"] for request in global_api.requests]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)
+
+
+def test_dedicated_account_single_use_in_the_global_style(
+    global_api: MockAPI, call: Caller
+) -> None:
+    # Como en el cliente: single_use viaja entre amount y description, False tal cual y None no.
+    global_api.add(201, dedicated.ACCOUNT_SINGLE_USE_ACTIVE)
+    account = call(
+        rayacash.DedicatedAccount,
+        "create",
+        metadata={"cliente_id": "9031"},
+        external_reference="cliente-9031",
+        description="Pago único del cliente 9031",
+        single_use=True,
+        amount=45000,
+    )
+    assert type(account) is rayacash.DedicatedAccount
+    assert (account.single_use, account.status) == (True, "active")
+    assert global_api.last.content.startswith(b'{"amount":45000,"single_use":true,"description":')
+    assert list(json.loads(global_api.last.content).items()) == list(
+        dedicated.CREATE_BODY_SINGLE_USE.items()
+    )
+    global_api.add(201, dedicated.ACCOUNT_ACTIVE)
+    call(rayacash.DedicatedAccount, "create", single_use=False)
+    assert global_api.last.content == b'{"single_use":false}'
+    global_api.add(201, dedicated.ACCOUNT_ACTIVE)
+    call(rayacash.DedicatedAccount, "create", amount=45000, single_use=None)
+    assert global_api.last.content == b'{"amount":45000}'
+
+
+def test_dedicated_account_in_the_global_style_checks_the_same_shapes(
+    global_api: MockAPI, call: Caller
+) -> None:
+    account: Any = rayacash.DedicatedAccount  # llamadas que el type checker ya rechaza
+    with pytest.raises(TypeError, match=r"^metadata tiene que ser un dict"):
+        call(account, "create", metadata=["cliente_id"])
+    with pytest.raises(TypeError, match=r"^amount no puede ser un bool"):
+        call(account, "create", amount=True)
+    with pytest.raises(TypeError, match="cvu"):
+        call(account, "create", cvu=dedicated.CVU)
+    with pytest.raises(TypeError, match="singleUse"):
+        call(account, "create", singleUse=True)
+    for method in ("retrieve", "close"):
+        with pytest.raises(TypeError, match=r"^cvu tiene que ser un str, no int\.$"):
+            call(account, method, int(dedicated.CVU))
+    assert global_api.requests == []
+
+
+def test_dedicated_account_instance_close(global_api: MockAPI, call: Caller) -> None:
+    global_api.add(200, dedicated.ACCOUNT_ACTIVE)
+    account = rayacash.DedicatedAccount.retrieve(dedicated.CVU)
+    global_api.add(200, dedicated.ACCOUNT_CLOSED)
+    closed = call(account, "close")
+    assert type(closed) is rayacash.DedicatedAccount
+    assert closed.status == "closed"
+    assert account.status == "active"  # devuelve una cuenta nueva, no muta la original
+    assert global_api.last.method == "POST"
+    assert global_api.last.url.path == f"{DEDICATED_ACCOUNT_PATH}/close"
+    assert global_api.last.content == b""
+    assert global_api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+    assert uuid.UUID(global_api.last.headers["idempotency-key"]).version == 4
+
+
+def test_dedicated_account_instance_close_uses_the_client_it_came_from(
+    global_api: MockAPI, call: Caller
+) -> None:
+    other_api = MockAPI()
+    client = other_api.client(OTHER_KEY)
+    other_api.add(201, dedicated.ACCOUNT_ACTIVE)
+    account = client.dedicated_accounts.create(amount=45000)
+    other_api.add(200, dedicated.ACCOUNT_CLOSED)
+    call(account, "close", idempotency_key=dedicated.CLOSE_KEY)
+    assert other_api.last.url.path == f"{DEDICATED_ACCOUNT_PATH}/close"
+    assert other_api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    assert other_api.last.headers["idempotency-key"] == dedicated.CLOSE_KEY
+    assert global_api.requests == []
+
+
+@pytest.mark.parametrize("cvu", [None, "", 1234])
+def test_dedicated_account_instance_close_needs_a_cvu(call: Caller, cvu: object) -> None:
+    data: dict[str, object] = {"object": "dedicated_account"}
+    if cvu is not None:
+        data["cvu"] = cvu
+    account = rayacash.DedicatedAccount.construct_from(data)
+    with pytest.raises(
+        ValueError, match=r"^Esta DedicatedAccount no tiene cvu: no se puede cerrar\.$"
+    ):
+        call(account, "close")
+
+
+def test_dedicated_account_events_from_construct_event_use_the_global_style(
+    global_api: MockAPI,
+) -> None:
+    # Un dedicated_account.created firmado: la cuenta del evento se cierra con la configuración
+    # global. La de una transferencia trae el CVU de su cuenta: con él, la consultás.
+    body = json.dumps(dedicated.EVENT_ACCOUNT_CREATED)
+    header = rayacash.WebhookSignature.generate_header(body, WEBHOOK_SECRET)
+    account = rayacash.Webhook.construct_event(body, header, WEBHOOK_SECRET).data.object
+    assert isinstance(account, rayacash.DedicatedAccount)
+    global_api.add(200, dedicated.ACCOUNT_CLOSED)
+    assert asyncio.run(account.close_async(idempotency_key="c-1")).status == "closed"
+    assert global_api.last.url.path == f"{DEDICATED_ACCOUNT_PATH}/close"
+    assert global_api.last.headers["idempotency-key"] == "c-1"
+    body = json.dumps(dedicated.EVENT_TRANSFER_RECEIVED)
+    header = rayacash.WebhookSignature.generate_header(body, WEBHOOK_SECRET)
+    transfer = rayacash.Webhook.construct_event(body, header, WEBHOOK_SECRET).data.object
+    assert isinstance(transfer, rayacash.DedicatedAccountTransfer)
+    global_api.add(200, dedicated.ACCOUNT_ACTIVE)
+    retrieved = rayacash.DedicatedAccount.retrieve(transfer.dedicated_account)
+    assert retrieved.cvu == dedicated.CVU
+    assert global_api.last.url.path == DEDICATED_ACCOUNT_PATH
+    assert global_api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+
+
+def test_dedicated_account_events_from_client_construct_event_use_that_client(
+    global_api: MockAPI,
+) -> None:
+    other_api = MockAPI()
+    client = other_api.client(OTHER_KEY)
+    body = json.dumps(dedicated.EVENT_ACCOUNT_CREATED)
+    header = rayacash.WebhookSignature.generate_header(body, WEBHOOK_SECRET)
+    account = client.construct_event(body, header, WEBHOOK_SECRET).data.object
+    assert isinstance(account, rayacash.DedicatedAccount)
+    other_api.add(200, dedicated.ACCOUNT_CLOSED)
+    assert account.close().status == "closed"
+    assert other_api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    assert global_api.requests == []
+
+
+def test_dedicated_account_with_a_key_per_call(api: MockAPI, call: Caller) -> None:
+    rayacash.http_client = api.sync_client()
+    rayacash.async_http_client = api.async_client()
+    api.add(200, dedicated.ACCOUNT_ACTIVE)
+    call(rayacash.DedicatedAccount, "retrieve", dedicated.CVU, options={"api_key": OTHER_KEY})
+    assert api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+
+
+def test_dedicated_account_without_any_key(api: MockAPI, call: Caller) -> None:
+    rayacash.http_client = api.sync_client()
+    rayacash.async_http_client = api.async_client()
+    for method, args, kwargs in (
+        ("create", (), {"amount": 45000}),
+        ("retrieve", (dedicated.CVU,), {}),
+        ("close", (dedicated.CVU,), {}),
+    ):
+        with pytest.raises(rayacash.AuthenticationError) as info:
+            call(rayacash.DedicatedAccount, method, *args, **kwargs)
         assert info.value.code == "API_KEY_MISSING"
     assert api.requests == []
