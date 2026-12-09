@@ -166,8 +166,8 @@ class DedicatedAccount(RayaObject):
     #: El CVU: 22 dígitos, como texto. Identifica la cuenta y nunca se vuelve a usar.
     cvu: str
     object: Literal["dedicated_account"]
-    #: El alias del CVU, en minúsculas: el que pediste o uno que generamos. ``None`` solo si no
-    #: pediste uno y no lo pudimos registrar (mostrá solo el CVU). Cerrarla no lo libera.
+    #: El alias del CVU, en minúsculas: lo generamos nosotros al crearla. ``None`` si no lo
+    #: pudimos registrar (mostrá solo el CVU: la cuenta recibe igual). Cerrarla no lo libera.
     alias: str | None
     #: El titular que ve quien transfiere: el nombre de tu negocio de Configuración › Negocio
     #: (``RAYA CASH`` si no tenías uno o no lo pudimos usar al crearla). No cambia después.
@@ -209,7 +209,6 @@ class DedicatedAccount(RayaObject):
     def create(
         cls,
         *,
-        alias: str | None = None,
         amount: Amount | None = None,
         single_use: bool | None = None,
         description: str | None = None,
@@ -222,7 +221,6 @@ class DedicatedAccount(RayaObject):
         ``options["api_key"]``). Puede tardar hasta ~45 s. Ver
         ``client.dedicated_accounts.create``."""
         return _service().create(
-            alias=alias,
             amount=amount,
             single_use=single_use,
             description=description,
@@ -236,7 +234,6 @@ class DedicatedAccount(RayaObject):
     async def create_async(
         cls,
         *,
-        alias: str | None = None,
         amount: Amount | None = None,
         single_use: bool | None = None,
         description: str | None = None,
@@ -246,7 +243,6 @@ class DedicatedAccount(RayaObject):
         options: RequestOptions | None = None,
     ) -> DedicatedAccount:
         return await _service().create_async(
-            alias=alias,
             amount=amount,
             single_use=single_use,
             description=description,

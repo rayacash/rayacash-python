@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import uuid
 from typing import Any
@@ -1165,6 +1166,27 @@ def test_dedicated_account_in_the_global_style_checks_the_same_shapes(
         with pytest.raises(TypeError, match=r"^cvu tiene que ser un str, no int\.$"):
             call(account, method, int(dedicated.CVU))
     assert global_api.requests == []
+
+
+@pytest.mark.parametrize("alias", ["cliente.8812", "", None])
+def test_dedicated_account_create_in_the_global_style_takes_no_alias(
+    global_api: MockAPI, call: Caller, alias: str | None
+) -> None:
+    # Como en el cliente: desde la 1.6.1 el alias lo generamos nosotros, y pasarlo a
+    # rayacash.DedicatedAccount.create (o create_async) es un TypeError de Python, sin mandar nada.
+    with pytest.raises(TypeError, match=r"unexpected keyword argument 'alias'"):
+        call(rayacash.DedicatedAccount, "create", alias=alias)
+    with pytest.raises(TypeError, match=r"unexpected keyword argument 'alias'"):
+        call(
+            rayacash.DedicatedAccount,
+            "create",
+            amount=45000,
+            alias=alias,
+            idempotency_key=dedicated.CREATE_KEY,
+        )
+    assert global_api.requests == []
+    for method in (rayacash.DedicatedAccount.create, rayacash.DedicatedAccount.create_async):
+        assert "alias" not in inspect.signature(method).parameters
 
 
 def test_dedicated_account_instance_close(global_api: MockAPI, call: Caller) -> None:

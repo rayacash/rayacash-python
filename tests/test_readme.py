@@ -754,7 +754,7 @@ def test_examples_compile(path: Path) -> None:
     compile(path.read_text(encoding="utf-8"), str(path), "exec")
 
 
-DEDICATED_ACCOUNT_ERROR_CODES = ("DEDICATED_ACCOUNT_NOT_FOUND", "ALIAS_UNAVAILABLE")
+DEDICATED_ACCOUNT_ERROR_CODES = ("DEDICATED_ACCOUNT_NOT_FOUND",)
 DEDICATED_ACCOUNT_EVENT_TYPES = (
     "dedicated_account.created",
     "dedicated_account.transfer_received",
@@ -811,9 +811,7 @@ def test_the_readme_covers_dedicated_accounts() -> None:
     section = README[README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")]
     assert "https://raya.cash/api/dedicated-accounts" in section
     assert "Va con tu clave secreta. `client.dedicated_accounts` existe desde la 1.6.0." in section
-    (own_errors,) = [
-        line for line in section.split("\n") if line.startswith("- Los errores propios: ")
-    ]
+    (own_errors,) = [line for line in section.split("\n") if line.startswith("- El error propio: ")]
     assert DEDICATED_ACCOUNTS_ENABLEMENT in own_errors
     assert section.count("API_NOT_ENABLED") == 1
     # El flujo, en orden: crear → mostrar el CVU → el webhook → consultar → cerrar.
@@ -829,9 +827,9 @@ def test_the_readme_covers_dedicated_accounts() -> None:
     assert positions == sorted(positions)
     for step in ("dedicated_accounts.create(", "dedicated_accounts.retrieve(", "close("):
         assert any(step in block for block in BLOCKS), step
-    # La tabla con los 3 métodos y sus firmas.
+    # La tabla con los 3 métodos y sus firmas (create sin alias desde la 1.6.1).
     for row in (
-        "| `client.dedicated_accounts.create(*, alias=None, amount=None, single_use=None, "
+        "| `client.dedicated_accounts.create(*, amount=None, single_use=None, "
         "description=None, external_reference=None, metadata=None, idempotency_key=None, "
         "options=None)` | `POST /v1/dedicated_accounts` |",
         "| `client.dedicated_accounts.retrieve(cvu, *, options=None)` | "
@@ -840,17 +838,18 @@ def test_the_readme_covers_dedicated_accounts() -> None:
         "`POST /v1/dedicated_accounts/:cvu/close` |",
     ):
         assert row in section, row
-    # Lo que tiene que saber quien integra: tarda, el monto fijo, el alias, qué hacer después de un
-    # error (tras un 500, un corte o la clave en uso, la cuenta pudo crearse: la misma clave, nunca
-    # otra), los webhooks como registro de lo que aceptamos y devolvemos (cada transferencia por su
-    # id, los demás eventos por el del evento y lo que no llegó, por soporte), los motivos de las
-    # devoluciones, que no son pagos ni transferencias, el CVU como texto, el cierre definitivo, el
-    # estilo global, el tope por día (también lo que no se creó) y que por la API no se le paga.
+    # Lo que tiene que saber quien integra: tarda, el monto fijo, el alias (lo generamos nosotros),
+    # qué hacer después de un error (tras un 500, un corte o la clave en uso, la cuenta pudo
+    # crearse: la misma clave, nunca otra), los webhooks como registro de lo que aceptamos y
+    # devolvemos (cada transferencia por su id, los demás eventos por el del evento y lo que no
+    # llegó, por soporte), los motivos de las devoluciones, que no son pagos ni transferencias, el
+    # CVU como texto, el cierre definitivo, el estilo global, el tope por día (también lo que no se
+    # creó) y que por la API no se le paga.
     for text in (
         "hasta ~45 s",
         "hasta 99999999.99 por transferencia",
-        "`account.alias` es `None`",
-        'code == "ALIAS_UNAVAILABLE"',
+        "El alias lo generamos nosotros: no se puede elegir. Si no lo pudimos registrar, "
+        "`account.alias` es `None` y le mostrás solo el CVU.",
         'code == "BANK_UNAVAILABLE"',
         "la cuenta puede haberse creado: reintentá más tarde con la misma `idempotency_key` "
         "(está en `error.idempotency_key`), nunca con otra",
@@ -907,12 +906,15 @@ def test_the_readme_covers_dedicated_accounts() -> None:
     ):
         assert text in create, text
     assert "alias=" not in create
-    # El de elegir el alias va con una variable, nunca con un alias literal: el primero que copiara
-    # uno válido se lo quedaría (y uno con «cliente» siempre da ALIAS_UNAVAILABLE).
-    (alias_example,) = [block for block in BLOCKS if "alias=alias," in block]
-    assert "dedicated_accounts.create(" in alias_example
-    assert "alias=alias,  # el alias que eligió tu sistema" in alias_example
-    assert not re.search(r"\balias\s*=\s*[\"']", section)
+    # El de los errores del alta maneja solo BANK_UNAVAILABLE: el alias no se elige (1.6.1), así
+    # que no hay un 422 que esperar.
+    (errors_example,) = [
+        block
+        for block in BLOCKS
+        if "dedicated_accounts.create(amount=45000, idempotency_key=key)" in block
+    ]
+    assert 'if error.code == "BANK_UNAVAILABLE":' in errors_example
+    assert "UnprocessableEntityError" not in errors_example
     # Los códigos, en la sección y en la tabla de errores; los eventos, en «Webhooks», con su grupo.
     errors = README[README.index("## Errores\n") : README.index("## Webhooks\n")]
     for code in DEDICATED_ACCOUNT_ERROR_CODES:
@@ -981,6 +983,12 @@ def _changelog_dedicated_accounts() -> str:
     return block[: end.start()] if end else block
 
 
+def _changelog_1_6_1() -> str:
+    """La entrada de la 1.6.1 (toda de las cuentas dedicadas: el alias que ya no se elige)."""
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    return changelog[changelog.index("\n## 1.6.1\n") + 1 : changelog.index("\n## 1.6.0\n")]
+
+
 def test_the_dedicated_accounts_docs_never_name_who_pays() -> None:
     # Las cuentas dedicadas son para cualquier cliente que te paga: su sección del README, su
     # bloque del CHANGELOG, su ejemplo y sus módulos no nombran un rubro ni a quién le cobrás. Las
@@ -993,6 +1001,7 @@ def test_the_dedicated_accounts_docs_never_name_who_pays() -> None:
             README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")
         ],
         "CHANGELOG.md (cuentas dedicadas)": _changelog_dedicated_accounts(),
+        "CHANGELOG.md (1.6.1)": _changelog_1_6_1(),
     }
     texts.update(
         {path: (ROOT / path).read_text(encoding="utf-8") for path in DEDICATED_ACCOUNT_SOURCES}
@@ -1017,6 +1026,7 @@ def test_the_dedicated_accounts_docs_never_say_they_are_enabled_account_by_accou
         ],
         "README.md#antes-de-empezar (cuentas dedicadas)": item,
         "CHANGELOG.md (cuentas dedicadas)": _changelog_dedicated_accounts(),
+        "CHANGELOG.md (1.6.1)": _changelog_1_6_1(),
     }
     texts.update(
         {path: (ROOT / path).read_text(encoding="utf-8") for path in DEDICATED_ACCOUNT_SOURCES}
@@ -1147,7 +1157,9 @@ def test_the_readme_covers_single_use_dedicated_accounts() -> None:
         "también un `single_use` que no es `True` ni `False`",
     ):
         assert text in section, text
-    # El CHANGELOG y el docstring de create dicen lo mismo, sin un Literal cerrado para closed_by.
+    # El CHANGELOG de la 1.6.0 (lo publicado, con el alias que sacó la 1.6.1) y el docstring de
+    # create dicen lo mismo de single_use, sin un Literal cerrado para closed_by. El orden del body
+    # del docstring es el de la 1.6.1, sin alias.
     changelog = " ".join(_changelog_dedicated_accounts().split())
     for text in (
         "create(alias=, amount=, single_use=, description=,",
@@ -1163,4 +1175,80 @@ def test_the_readme_covers_single_use_dedicated_accounts() -> None:
     service = (ROOT / "src/rayacash/_dedicated_account_service.py").read_text(encoding="utf-8")
     flat = " ".join(service.split())
     assert ":param single_use: ``True`` para una cuenta de un solo uso" in flat
-    assert "(``alias``, ``amount``, ``single_use``, ``description``," in flat
+    assert (
+        "(``amount``, ``single_use``, ``description``, ``external_reference`` y ``metadata``)"
+        in flat
+    )
+
+
+# Lo que ofrecía elegir el alias de una cuenta dedicada, hasta la 1.6.0: el parámetro (en una
+# llamada, en una firma, en un docstring o en la línea de comandos del ejemplo), sus reglas, sus
+# errores y el orden del body que lo incluía. «alias» a secas sigue: el de la cuenta, que
+# generamos nosotros.
+ALIAS_OFFERED = re.compile(
+    r"\balias\s*=|:param alias:|\[alias\]|6 a 20|que pediste|Para elegirlo|ALIAS_UNAVAILABLE"
+    r'|error\.param == "alias"|`+alias`+, `+amount`+'
+)
+
+
+def test_the_dedicated_accounts_no_longer_offer_the_alias() -> None:
+    # Desde la 1.6.1, el alias lo generamos siempre nosotros (la API responde PARAMETER_UNKNOWN si
+    # viene): ni la sección del README, ni el ejemplo, ni los módulos ofrecen elegirlo, y
+    # ALIAS_UNAVAILABLE no aparece en todo el README. La entrada de la 1.6.0 (lo publicado) sí lo
+    # nombra: es la historia, y no se toca.
+    section = README[README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")]
+    assert (
+        "El alias lo generamos nosotros: no se puede elegir. Si no lo pudimos registrar, "
+        "`account.alias` es `None` y le mostrás solo el CVU."
+    ) in section
+    assert "ALIAS_UNAVAILABLE" not in README
+    texts = {"README.md#cuentas-dedicadas": section}
+    texts.update(
+        {path: (ROOT / path).read_text(encoding="utf-8") for path in DEDICATED_ACCOUNT_SOURCES}
+    )
+    for name, text in texts.items():
+        flat = " ".join(text.split())  # sin cortes de línea
+        found = ALIAS_OFFERED.search(flat)
+        assert found is None, f"{name}: {found.group() if found else ''}"
+    # Ningún ejemplo del README crea una cuenta dedicada con alias, en ningún estilo.
+    creates = [
+        block
+        for block in BLOCKS
+        if "dedicated_accounts.create" in block or "DedicatedAccount.create" in block
+    ]
+    assert len(creates) >= 3
+    for block in creates:
+        assert not re.search(r"\balias\s*=", block), block
+    # La entrada de la 1.6.1 cuenta el cambio: los cuatro métodos sin alias= (TypeError, sin
+    # mandar nada), el orden del body, la respuesta de la API, el objeto que no cambia y el
+    # catálogo de 69.
+    entry = " ".join(_changelog_1_6_1().split())
+    for text in (
+        "Cuentas dedicadas: el alias ya no se elige.",
+        'si viene responde `InvalidRequestError` con `code == "PARAMETER_UNKNOWN"`',
+        "`client.dedicated_accounts.create(...)`, `create_async(...)`, "
+        "`rayacash.DedicatedAccount.create(...)` y `rayacash.DedicatedAccount.create_async(...)` "
+        "ya no reciben `alias=`: pasarlo levanta `TypeError`, sin mandar nada.",
+        "El body viaja en el orden de la API: `amount`, `single_use`, `description`, "
+        "`external_reference` y `metadata`.",
+        "`account.alias` no cambia",
+        "sale `ALIAS_UNAVAILABLE`, y el catálogo queda en 69 códigos",
+        "no espera a la 2.0.0",
+    ):
+        assert text in entry, text
+    # Ni las reglas del alias pedido ni el orden viejo del body.
+    for text in ("6 a 20", "Para elegirlo", "`alias`, `amount`"):
+        assert text not in entry, text
+    # El guard funciona: encontraría lo que se fue.
+    for old in (
+        "alias=alias,",
+        "create(*, alias=None, amount=None",
+        ":param alias: El alias que querés",
+        "crear <referencia> [monto] [alias]",
+        "de 6 a 20 caracteres",
+        'code == "ALIAS_UNAVAILABLE"',
+        '`error.param == "alias"`',
+        "en el orden de la API (``alias``, ``amount``, ``single_use``",
+        "(`alias`, `amount`, `single_use`, `description`",
+    ):
+        assert ALIAS_OFFERED.search(old), old
