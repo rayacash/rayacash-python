@@ -60,8 +60,8 @@ ACCOUNT_CLOSED: dict[str, Any] = {
 }
 ACCOUNT_CLOSED_BY_RAYA: dict[str, Any] = {**ACCOUNT_CLOSED, "closed_by": "raya"}
 
-# Sin amount (acepta cualquier monto), sin textos y sin alias (no lo pudimos registrar): metadata
-# es siempre un objeto.
+# Sin amount (acepta cualquier monto), sin textos y sin alias (no pediste uno y no lo pudimos
+# registrar): metadata es siempre un objeto.
 ACCOUNT_ANY_AMOUNT: dict[str, Any] = {
     **ACCOUNT_ACTIVE,
     "alias": None,
@@ -100,7 +100,7 @@ ACCOUNT_SINGLE_USE_ACTIVE: dict[str, Any] = {
 }
 
 # El body de la request de ejemplo de crear, en el orden de la API: amount, description,
-# external_reference y metadata. El alias no viaja nunca: lo generamos nosotros.
+# external_reference y metadata (sin alias: le generamos uno).
 CREATE_BODY: dict[str, Any] = {
     "amount": 45000,
     "description": "Cuenta del cliente 8812",
@@ -221,19 +221,18 @@ EVENT_SINGLE_USE_CLOSED = {
     "created_at": "2026-10-24T16:45:09Z",
 }
 
-# El mensaje del código de las cuentas dedicadas, literal de publicapi/errors.py. ALIAS_UNAVAILABLE
-# (el 422 del alias pedido) salió con la 1.6.1: la API ya no recibe un alias.
+# Los mensajes de los 2 códigos de las cuentas dedicadas, literales de publicapi/errors.py.
 ERROR_MESSAGES = {
     "DEDICATED_ACCOUNT_NOT_FOUND": "No encontramos esa cuenta dedicada.",
+    "ALIAS_UNAVAILABLE": "Ese alias no está disponible. Probá con otro.",
 }
-
-# Lo que responde la API si el body de crear trae alias, con cualquier valor (también null o ""):
-# 400 PARAMETER_UNKNOWN con data.field en alias. Lo manda el código de antes de la 1.6.1; desde
-# ella, el SDK no lo deja pasar (TypeError).
-ALIAS_UNKNOWN_MESSAGE = "No reconocemos el parámetro alias."
 
 # Los 400 PARAMETER_INVALID de los parámetros de crear (data.field), literales de la API: el SDK
 # no repite estas reglas.
+ALIAS_INVALID_MESSAGE = (
+    "alias tiene que tener de 6 a 20 caracteres: letras sin tildes ni ñ, números, punto o guion, y "
+    "empezar y terminar con una letra o un número."
+)
 AMOUNT_INVALID_MESSAGE = (
     "amount tiene que ser un número con hasta 2 decimales (por ejemplo, 1500 o 1500.5)."
 )

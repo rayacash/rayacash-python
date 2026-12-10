@@ -15,7 +15,7 @@ from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
 
-# Los 69 códigos del contrato (api.md › Códigos de error), en el orden de
+# Los 70 códigos del contrato (api.md › Códigos de error), en el orden de
 # publicapi/tests_catalog.py de la API: los 32 de siempre, los 11 de Raya Connect (apps y cuentas
 # conectadas), los 2 de los payouts, los 4 de Identidad (con SANDBOX_NOT_SUPPORTED, el 403 de una
 # credencial de prueba en un endpoint que todavía no está disponible en el sandbox, después de
@@ -36,12 +36,11 @@ from tests import fixtures_psp as psp
 # titular desde una cuenta que solo puede transferir al mismo titular, con cualquier clave),
 # PAYOUTS_NOT_ACTIVATED (crear un payout sin los payouts activados en la cuenta) y
 # TRANSFERS_NOT_ENABLED (crear una transferencia sin las transferencias por API habilitadas en la
-# cuenta: vienen deshabilitadas y las habilita Raya). El de las cuentas dedicadas, al final del
-# bloque 404: DEDICATED_ACCOUNT_NOT_FOUND, después de MERCHANT_NOT_FOUND (ALIAS_UNAVAILABLE, el 422
-# del alias pedido, que iba después de DESCRIPTOR_REJECTED, salió con la 1.6.1: la API ya no
-# recibe un alias). El mapeo a cada clase no depende del orden;
-# test_the_catalog_keeps_the_order_of_the_api fija los tramos que más se tocaron, para que un
-# código nuevo caiga en el mismo lugar en los tres SDKs.
+# cuenta: vienen deshabilitadas y las habilita Raya). Los 2 de las cuentas dedicadas, cada uno al
+# final de su bloque de HTTP: DEDICATED_ACCOUNT_NOT_FOUND (404), después de MERCHANT_NOT_FOUND, y
+# ALIAS_UNAVAILABLE (422, el alias pedido no está disponible), después de DESCRIPTOR_REJECTED. El
+# mapeo a cada clase no depende del orden; test_the_catalog_keeps_the_order_of_the_api fija los
+# tramos que más se tocaron, para que un código nuevo caiga en el mismo lugar en los tres SDKs.
 CATALOG: list[tuple[str, int, type[rayacash.RayaError]]] = [
     ("INVALID_JSON", 400, rayacash.InvalidRequestError),
     ("PARAMETER_MISSING", 400, rayacash.InvalidRequestError),
@@ -106,6 +105,7 @@ CATALOG: list[tuple[str, int, type[rayacash.RayaError]]] = [
     ("CUSTOMER_DATA_MISMATCH", 422, rayacash.UnprocessableEntityError),
     ("TAX_ID_NOT_REGISTERED", 422, rayacash.UnprocessableEntityError),
     ("DESCRIPTOR_REJECTED", 422, rayacash.UnprocessableEntityError),
+    ("ALIAS_UNAVAILABLE", 422, rayacash.UnprocessableEntityError),
     ("RATE_LIMITED", 429, rayacash.RateLimitError),
     ("INTERNAL_ERROR", 500, rayacash.APIError),
     ("BANK_UNAVAILABLE", 503, rayacash.APIError),
@@ -130,9 +130,9 @@ def make_error(
     )
 
 
-def test_catalog_has_the_69_codes() -> None:
-    assert len({code for code, _, _ in CATALOG}) == 69
-    assert len(CATALOG) == 69
+def test_catalog_has_the_70_codes() -> None:
+    assert len({code for code, _, _ in CATALOG}) == 70
+    assert len(CATALOG) == 70
 
 
 def test_the_catalog_keeps_the_order_of_the_api() -> None:
@@ -141,11 +141,9 @@ def test_the_catalog_keeps_the_order_of_the_api() -> None:
     # claves restringidas al final del bloque 403, después de FACTURADOR_NOT_READY, los de los
     # merchants al final de su bloque de HTTP, después del último que había, y
     # ACCOUNT_DESTINATION_NOT_ALLOWED, PAYOUTS_NOT_ACTIVATED y TRANSFERS_NOT_ENABLED al final del
-    # bloque 403, después de los de las claves restringidas. El de las cuentas dedicadas, al final
-    # del bloque 404, después del de los merchants. ALIAS_UNAVAILABLE salió con la 1.6.1 (no vuelve
-    # sin un cambio de contrato): RATE_LIMITED va otra vez justo después de DESCRIPTOR_REJECTED.
+    # bloque 403, después de los de las claves restringidas. Los de las cuentas dedicadas, al final
+    # de su bloque de HTTP, después de los de los merchants.
     codes = [code for code, _, _ in CATALOG]
-    assert "ALIAS_UNAVAILABLE" not in codes
     assert codes.index("FACTURADOR_NOT_READY") == codes.index("PSP_NOT_ACTIVATED") + 1
     assert codes.index("INVOICE_NOT_FOUND") == codes.index("CUSTOMER_NOT_FOUND") + 1
     assert codes.index("API_KEY_IP_NOT_ALLOWED") == codes.index("FACTURADOR_NOT_READY") + 1
@@ -167,7 +165,8 @@ def test_the_catalog_keeps_the_order_of_the_api() -> None:
     assert codes.index("MERCHANT_STATUS_CONFLICT") == codes.index("CUSTOMER_STATUS_CONFLICT") + 1
     assert codes.index("REQUEST_TOO_LARGE") == codes.index("MERCHANT_STATUS_CONFLICT") + 1
     assert codes.index("DESCRIPTOR_REJECTED") == codes.index("TAX_ID_NOT_REGISTERED") + 1
-    assert codes.index("RATE_LIMITED") == codes.index("DESCRIPTOR_REJECTED") + 1
+    assert codes.index("ALIAS_UNAVAILABLE") == codes.index("DESCRIPTOR_REJECTED") + 1
+    assert codes.index("RATE_LIMITED") == codes.index("ALIAS_UNAVAILABLE") + 1
 
     def run(first: str, length: int) -> list[str]:
         start = codes.index(first)
@@ -211,7 +210,7 @@ def test_the_catalog_keeps_the_order_of_the_api() -> None:
         "CUSTOMER_DATA_MISMATCH",
         "TAX_ID_NOT_REGISTERED",
         "DESCRIPTOR_REJECTED",
-        "RATE_LIMITED",
+        "ALIAS_UNAVAILABLE",
     ]
     statuses = [status for _, status, _ in CATALOG]
     assert statuses == sorted(statuses)
@@ -602,11 +601,12 @@ def test_bank_unavailable_of_a_merchant_carries_its_retry_after() -> None:
     assert _retry.should_retry_response(503, "BANK_UNAVAILABLE", 60.0) is True
 
 
-# El de las cuentas dedicadas, con su status, su data y el mensaje literal de la API:
-# DEDICATED_ACCOUNT_NOT_FOUND sin data (una cuenta ajena, inexistente o un CVU mal formado).
-# ALIAS_UNAVAILABLE (422, el alias pedido) salió con la 1.6.1.
+# Los 2 de las cuentas dedicadas, con su status, su data y el mensaje literal de la API:
+# DEDICATED_ACCOUNT_NOT_FOUND sin data (una cuenta ajena, inexistente o un CVU mal formado) y
+# ALIAS_UNAVAILABLE con data.field en alias (el alias pedido está en uso o no está disponible).
 DEDICATED_ACCOUNT_CODES: list[tuple[str, int, Any, type[rayacash.RayaError]]] = [
     ("DEDICATED_ACCOUNT_NOT_FOUND", 404, None, rayacash.NotFoundError),
+    ("ALIAS_UNAVAILABLE", 422, {"field": "alias"}, rayacash.UnprocessableEntityError),
 ]
 
 
@@ -635,28 +635,6 @@ def test_the_dedicated_account_codes_keep_their_message_and_data(
     assert _retry.should_retry_response(status, error.code, error.retry_after) is False
     if isinstance(error, rayacash.InvalidRequestError):  # NotFoundError lo es
         assert error.param is None
-
-
-def test_an_alias_when_creating_a_dedicated_account_is_parameter_unknown() -> None:
-    # Lo que responde la API desde que no recibe un alias (lo generamos siempre), con cualquier
-    # valor: 400 PARAMETER_UNKNOWN con data.field en alias. Lo puede recibir el código de antes de
-    # la 1.6.1; desde ella, el SDK no lo deja salir (TypeError). Es un InvalidRequestError con
-    # error.param, y no se reintenta: con la misma request, la respuesta es la misma.
-    body = {
-        "error": {
-            "code": "PARAMETER_UNKNOWN",
-            "message": dedicated.ALIAS_UNKNOWN_MESSAGE,
-            "data": {"field": "alias"},
-        }
-    }
-    error = make_error(400, body, idempotency_key="cuenta-1")
-    assert type(error) is rayacash.InvalidRequestError
-    assert error.code == "PARAMETER_UNKNOWN"
-    assert error.http_status == 400
-    assert error.message == "No reconocemos el parámetro alias."
-    assert error.param == "alias"
-    assert error.idempotency_key == "cuenta-1"
-    assert _retry.should_retry_response(400, error.code, error.retry_after) is False
 
 
 @pytest.mark.parametrize(
