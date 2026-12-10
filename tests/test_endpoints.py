@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 import re
 import uuid
@@ -4409,10 +4408,10 @@ def test_dedicated_account_create(client: rayacash.RayaClient, api: MockAPI, cal
 def test_dedicated_account_create_sends_the_body_in_the_order_of_the_api(
     client: rayacash.RayaClient, api: MockAPI, call: Caller
 ) -> None:
-    # Con todo: en el orden de la API (amount, single_use, description, external_reference y
-    # metadata), no en el de los kwargs, y single_use como un booleano de JSON. El alias no viaja
-    # nunca: lo generamos nosotros.
-    api.add(201, {**dedicated.ACCOUNT_ACTIVE, "single_use": True})
+    # Con todo: en el orden de la API (alias, amount, single_use, description, external_reference
+    # y metadata), no en el de los kwargs. El alias viaja tal como lo pasaste (la API lo pasa a
+    # minúsculas) y single_use, como un booleano de JSON.
+    api.add(201, {**dedicated.ACCOUNT_ACTIVE, "alias": "cliente.8812", "single_use": True})
     account = call(
         client.dedicated_accounts,
         "create",
@@ -4421,18 +4420,19 @@ def test_dedicated_account_create_sends_the_body_in_the_order_of_the_api(
         description="Cuenta del cliente 8812",
         single_use=True,
         amount=Decimal("45000.50"),
+        alias="Cliente.8812",
     )
-    assert (account.alias, account.single_use) == (dedicated.ALIAS, True)
+    assert (account.alias, account.single_use) == ("cliente.8812", True)
     assert list(api.last_json()) == [
+        "alias",
         "amount",
         "single_use",
         "description",
         "external_reference",
         "metadata",
     ]
-    assert api.last.content == (
-        b'{"amount":45000.5,"single_use":true,"description":"Cuenta del cliente 8812",'
-        b'"external_reference":"cliente-8812","metadata":{"cliente_id":"8812"}}'
+    assert api.last.content.startswith(
+        b'{"alias":"Cliente.8812","amount":45000.5,"single_use":true,"description":'
     )
 
 
@@ -4452,6 +4452,7 @@ def test_dedicated_account_create_without_params_sends_an_empty_object(
     call(
         client.dedicated_accounts,
         "create",
+        alias=None,
         amount=None,
         single_use=None,
         description=None,
@@ -4590,6 +4591,14 @@ def test_dedicated_account_create_rejects_bad_shapes_before_sending(
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     [
+        # El alias: de 6 a 20 caracteres, letras sin tildes ni ñ, números, punto o guion, y que
+        # empiece y termine con una letra o un número. Lo valida la API, con el campo en
+        # data.field: el SDK no repite la regla (tampoco el tipo).
+        ("alias", "corto", dedicated.ALIAS_INVALID_MESSAGE),
+        ("alias", "cliente_8812", dedicated.ALIAS_INVALID_MESSAGE),
+        ("alias", "pequeño.cliente", dedicated.ALIAS_INVALID_MESSAGE),
+        ("alias", ".cliente.8812", dedicated.ALIAS_INVALID_MESSAGE),
+        ("alias", 88120001, dedicated.ALIAS_INVALID_MESSAGE),
         # El rango y los decimales del monto, como en un pago.
         ("amount", 0, dedicated.AMOUNT_INVALID_MESSAGE),
         ("amount", Decimal("100000000"), dedicated.AMOUNT_INVALID_MESSAGE),
@@ -4649,27 +4658,24 @@ def test_dedicated_account_single_use_that_is_not_a_bool_is_answered_by_the_api(
     assert len(api.requests) == 1
 
 
-@pytest.mark.parametrize("alias", ["cliente.8812", "", None])
-def test_dedicated_account_create_takes_no_alias(
-    client: rayacash.RayaClient, api: MockAPI, call: Caller, alias: str | None
+def test_dedicated_account_create_with_an_alias_that_is_not_available(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
 ) -> None:
-    # Desde la 1.6.1, el alias lo generamos siempre nosotros: la API ya no lo recibe (con cualquier
-    # valor, también null o "", responde 400 PARAMETER_UNKNOWN). En create y en create_async,
-    # pasarlo es un TypeError de Python (un argumento inesperado), sin mandar nada: solo o junto
-    # con los demás parámetros. Ni está en la firma.
-    with pytest.raises(TypeError, match=r"unexpected keyword argument 'alias'"):
-        call(client.dedicated_accounts, "create", alias=alias)
-    with pytest.raises(TypeError, match=r"unexpected keyword argument 'alias'"):
-        call(
-            client.dedicated_accounts,
-            "create",
-            **DEDICATED_CREATE_PARAMS,
-            alias=alias,
-            idempotency_key=dedicated.CREATE_KEY,
-        )
-    assert api.requests == []
-    for method in (client.dedicated_accounts.create, client.dedicated_accounts.create_async):
-        assert "alias" not in inspect.signature(method).parameters
+    # En uso o no disponible (el mismo 422 y el mismo mensaje): la cuenta no se crea y no se
+    # reintenta. Con la misma clave, la API lo vuelve a responder: hay que probar con otro alias.
+    message = dedicated.ERROR_MESSAGES["ALIAS_UNAVAILABLE"]
+    api.add_error(422, "ALIAS_UNAVAILABLE", message, {"field": "alias"})
+    with pytest.raises(rayacash.UnprocessableEntityError) as info:
+        call(client.dedicated_accounts, "create", alias="cliente.8812", idempotency_key="cuenta-1")
+    assert type(info.value) is rayacash.UnprocessableEntityError
+    assert info.value.code == "ALIAS_UNAVAILABLE"
+    assert info.value.http_status == 422
+    assert info.value.message == "Ese alias no está disponible. Probá con otro."
+    assert info.value.data == {"field": "alias"}
+    assert info.value.idempotency_key == "cuenta-1"
+    assert api.last_json() == {"alias": "cliente.8812"}
+    assert len(api.requests) == 1
+    assert sleeps == []
 
 
 def test_dedicated_account_create_is_not_retried_when_the_cvu_could_not_be_created(

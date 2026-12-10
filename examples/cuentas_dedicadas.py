@@ -8,7 +8,7 @@ hasta que lo cerrás, y «cerrar» es definitivo: ese CVU y su alias no se vuelv
 
 Con RAYA_SECRET_KEY=raya_sk_live_… en el entorno:
 
-    python examples/cuentas_dedicadas.py crear <referencia> [monto]
+    python examples/cuentas_dedicadas.py crear <referencia> [monto] [alias]
     python examples/cuentas_dedicadas.py consultar <cvu>
     python examples/cuentas_dedicadas.py cerrar <cvu>
 """
@@ -22,20 +22,30 @@ from decimal import Decimal
 import rayacash
 
 
-def create(client: rayacash.RayaClient, reference: str, amount: Decimal | None = None) -> None:
+def create(
+    client: rayacash.RayaClient,
+    reference: str,
+    amount: Decimal | None = None,
+    alias: str | None = None,
+) -> None:
     # En tu sistema: generá la clave, guardala con tu cliente ANTES de llamar y reusala si
     # reintentás. Damos de alta un CVU nuevo: puede tardar hasta ~45 s.
     key = str(uuid.uuid4())
     try:
         account = client.dedicated_accounts.create(
+            alias=alias,  # sin alias, le generamos uno
             amount=amount,  # sin monto, acepta cualquiera
             external_reference=reference,
             metadata={"referencia": reference},
             idempotency_key=key,
         )
     except rayacash.InvalidRequestError as error:
-        # Por ejemplo, un monto con más de 2 decimales (error.param == "amount").
+        # Por ejemplo, un alias con caracteres que no van (error.param == "alias").
         print(f"No se pudo crear: {error.message} ({error.param})")
+        return
+    except rayacash.UnprocessableEntityError as error:
+        # ALIAS_UNAVAILABLE: «Ese alias no está disponible. Probá con otro.»
+        print(f"No se creó ({error.code}): {error.message}")
         return
     except rayacash.APIError as error:
         if error.code != "BANK_UNAVAILABLE":
@@ -45,8 +55,7 @@ def create(client: rayacash.RayaClient, reference: str, amount: Decimal | None =
         print(f"No se creó: probá de nuevo en {error.retry_after} s.")
         return
 
-    # Lo que le mostrás a tu cliente: el CVU, el alias que le generamos (si es None, solo el CVU)
-    # y el titular.
+    # Lo que le mostrás a tu cliente: el CVU, el alias (si es None, solo el CVU) y el titular.
     print(f"Cuenta {account.cvu} ({account.status}), alias {account.alias}")
     print(f"Titular: {account.holder_name}")
     if account.amount is not None:
@@ -96,7 +105,8 @@ def main() -> None:
     with rayacash.RayaClient() as client:
         if command == "crear":
             amount = Decimal(args[1]) if len(args) > 1 else None
-            create(client, args[0], amount)
+            alias = args[2] if len(args) > 2 else None
+            create(client, args[0], amount, alias)
         elif command == "consultar":
             retrieve(client, args[0])
         elif command == "cerrar":

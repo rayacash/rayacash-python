@@ -942,6 +942,7 @@ def dedicated_accounts_style(client: rayacash.RayaClient, event: rayacash.Event)
     assert_type(client.dedicated_accounts, DedicatedAccountService)
 
     account = client.dedicated_accounts.create(
+        alias="cliente.8812",
         amount=Decimal("45000.50"),
         single_use=True,
         description="Cuenta del cliente 8812",
@@ -976,7 +977,7 @@ def dedicated_accounts_style(client: rayacash.RayaClient, event: rayacash.Event)
 
     accounts = client.dedicated_accounts
     assert_type(accounts.create(), rayacash.DedicatedAccount)
-    assert_type(accounts.create(amount=45000, description=None), rayacash.DedicatedAccount)
+    assert_type(accounts.create(amount=45000, alias=None), rayacash.DedicatedAccount)
     assert_type(accounts.create(single_use=False), rayacash.DedicatedAccount)
     assert_type(accounts.create(amount=45000, single_use=None), rayacash.DedicatedAccount)
     assert_type(accounts.retrieve("0000123360268641645335"), rayacash.DedicatedAccount)
@@ -1055,7 +1056,7 @@ def dedicated_accounts_global_style() -> None:
 
 async def dedicated_accounts_global_async_style() -> None:
     account = rayacash.DedicatedAccount
-    assert_type(await account.create_async(amount=45000), rayacash.DedicatedAccount)
+    assert_type(await account.create_async(alias="cliente.8812"), rayacash.DedicatedAccount)
     assert_type(await account.create_async(single_use=False), rayacash.DedicatedAccount)
     assert_type(await account.retrieve_async("cvu"), rayacash.DedicatedAccount)
     assert_type(await account.close_async("cvu"), rayacash.DedicatedAccount)
@@ -1066,8 +1067,7 @@ async def dedicated_accounts_calls_that_do_not_type(
 ) -> None:
     # Lo que nunca puede andar no tipa: el CVU como número (perdería los ceros) o la cuenta entera
     # en vez de su CVU, un monto que no es un monto, un single_use que no es un bool (ni el nombre
-    # de Node.js), lo que el alta no recibe (el cvu, el estado y, desde la 1.6.1, el alias: lo
-    # generamos nosotros, con cualquier valor, también None), una lista (no hay), el cierre con
+    # de Node.js), lo que el alta no recibe (el cvu, el estado), una lista (no hay), el cierre con
     # body o con el CVU desde una cuenta, y la idempotency_key en un GET. mypy exige que cada
     # ignore haga falta (warn_unused_ignores, de --strict).
     accounts = client.dedicated_accounts
@@ -1085,10 +1085,6 @@ async def dedicated_accounts_calls_that_do_not_type(
     accounts.close("cvu", reason="baja")  # type: ignore[call-arg]
     accounts.retrieve("cvu", idempotency_key="k")  # type: ignore[call-arg]
     account.close("cvu")  # type: ignore[call-arg]
-    accounts.create(alias="cliente.8812")  # type: ignore[call-arg]
-    accounts.create(amount=45000, alias=None)  # type: ignore[call-arg]
-    await accounts.create_async(alias="cliente.8812")  # type: ignore[call-arg]
-    rayacash.DedicatedAccount.create(alias="cliente.8812")  # type: ignore[call-arg]
-    await rayacash.DedicatedAccount.create_async(alias=None)  # type: ignore[call-arg]
+    await accounts.create_async(alias=8812)  # type: ignore[arg-type]
     rayacash.DedicatedAccount.close()  # type: ignore[call-arg]
     rayacash.DedicatedAccount.retrieve(123360268641645335)  # type: ignore[arg-type]

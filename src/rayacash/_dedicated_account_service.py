@@ -1,10 +1,10 @@
 """``client.dedicated_accounts``: un CVU fijo, solo para un cliente que te paga (cuentas dedicadas).
 
-Van con tu clave secreta. El body de ``create`` viaja en el orden de la API (``amount``,
-``single_use``, ``description``, ``external_reference`` y ``metadata``) y solo con lo que vino:
-los ``None`` se omiten (sin nada, el body es ``{}``) y ``single_use=False`` viaja tal cual. El
-alias no es un parámetro: lo generamos nosotros. ``close`` va sin body. El ``cvu`` va en la ruta,
-codificado como cualquier id: sus 22 dígitos los valida la API.
+Van con tu clave secreta. El body de ``create`` viaja en el orden de la API (``alias``,
+``amount``, ``single_use``, ``description``, ``external_reference`` y ``metadata``) y solo con lo
+que vino: los ``None`` se omiten (sin nada, el body es ``{}``) y ``single_use=False`` viaja tal
+cual. ``close`` va sin body. El ``cvu`` va en la ruta, codificado como cualquier id: sus 22
+dígitos los valida la API.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ def _account_path(cvu: str, suffix: str = "") -> str:
 
 
 def _create_body(
+    alias: str | None,
     amount: Amount | None,
     single_use: bool | None,
     description: str | None,
@@ -36,7 +37,7 @@ def _create_body(
     """El body en el orden de la API, validado en ese mismo orden.
 
     Acá, solo la forma que nunca puede andar: ``amount``, si viene, con ``canonical_amount`` (sin
-    él, la cuenta acepta cualquier monto y ``amount`` no viaja), y ``metadata``, un dict.
+    él, la cuenta acepta cualquier monto y ``amount`` no viaja), y ``metadata``, un dict. El alias,
     ``single_use`` (``True`` o ``False``), los textos y los rangos los responde la API con
     ``data.field``.
     """
@@ -44,6 +45,7 @@ def _create_body(
     if metadata is not None and not isinstance(metadata, Mapping):
         raise TypeError('metadata tiene que ser un dict de str a str, como {"cliente_id": "8812"}.')
     return {
+        "alias": alias,
         "amount": exact,
         "single_use": single_use,
         "description": description,
@@ -76,6 +78,7 @@ class DedicatedAccountService:
     def create(
         self,
         *,
+        alias: str | None = None,
         amount: Amount | None = None,
         single_use: bool | None = None,
         description: str | None = None,
@@ -87,9 +90,10 @@ class DedicatedAccountService:
         """Crea una cuenta dedicada (``POST /v1/dedicated_accounts``).
 
         Damos de alta un CVU nuevo, así que puede tardar hasta ~45 s (el timeout por defecto es de
-        65 s): responde ``201`` con la cuenta ``active``, su ``cvu`` y su ``alias``. El alias lo
-        generamos nosotros: no se puede elegir. Si no lo pudimos registrar, ``alias`` es ``None`` y
-        le mostrás solo el CVU. Si no pudimos dar de alta el CVU, la cuenta no se crea:
+        65 s): responde ``201`` con la cuenta ``active``, su ``cvu`` y su ``alias``. Si el alias que
+        pediste no está disponible, no se crea: ``UnprocessableEntityError`` con
+        ``code == "ALIAS_UNAVAILABLE"`` (``error.data["field"] == "alias"``): probá con otro,
+        también si te lo respondemos al reintentar. Si no pudimos dar de alta el CVU, tampoco:
         ``APIError`` con ``code == "BANK_UNAVAILABLE"`` y ``error.retry_after``, que el SDK no
         espera (es de más de 60 s); reintentar más tarde, también con la misma
         ``idempotency_key``, es un intento nuevo. En cambio, si no te llegó la respuesta
@@ -101,6 +105,10 @@ class DedicatedAccountService:
         ``error.retry_after``. Creá de a una: varias a la vez pueden dar ``APIError`` con
         ``code == "TEMPORARILY_UNAVAILABLE"``.
 
+        :param alias: El alias que querés: de 6 a 20 caracteres (letras sin tildes ni ñ, números,
+            punto o guion), que empiece y termine con una letra o un número; lo guardamos en
+            minúsculas. Sin él, le generamos uno (si no lo pudimos registrar, la cuenta vuelve con
+            ``alias`` en ``None``).
         :param amount: El único monto que acepta, en pesos, hasta 2 decimales: una transferencia
             por otro monto se la devolvemos a quien la hizo. Sin él, acepta cualquier monto hasta
             99999999.99 por transferencia.
@@ -124,7 +132,9 @@ class DedicatedAccountService:
             self._requestor.request(
                 "POST",
                 _DEDICATED_ACCOUNTS,
-                body=_create_body(amount, single_use, description, external_reference, metadata),
+                body=_create_body(
+                    alias, amount, single_use, description, external_reference, metadata
+                ),
                 idempotency_key=idempotency_key,
                 options=options,
                 expected=DedicatedAccount,
@@ -134,6 +144,7 @@ class DedicatedAccountService:
     async def create_async(
         self,
         *,
+        alias: str | None = None,
         amount: Amount | None = None,
         single_use: bool | None = None,
         description: str | None = None,
@@ -148,7 +159,9 @@ class DedicatedAccountService:
             await self._requestor.request_async(
                 "POST",
                 _DEDICATED_ACCOUNTS,
-                body=_create_body(amount, single_use, description, external_reference, metadata),
+                body=_create_body(
+                    alias, amount, single_use, description, external_reference, metadata
+                ),
                 idempotency_key=idempotency_key,
                 options=options,
                 expected=DedicatedAccount,
