@@ -16,6 +16,7 @@ from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
+from tests import fixtures_reconciliations as reconciliations
 from tests.fixtures import (
     BALANCE,
     EVENT_PAYMENT_SUCCEEDED,
@@ -1267,4 +1268,88 @@ def test_dedicated_account_without_any_key(api: MockAPI, call: Caller) -> None:
         with pytest.raises(rayacash.AuthenticationError) as info:
             call(rayacash.DedicatedAccount, method, *args, **kwargs)
         assert info.value.code == "API_KEY_MISSING"
+    assert api.requests == []
+
+
+# --- Conciliación: rayacash.Reconciliation, con la clave secreta ---------------------------------
+
+
+def test_reconciliation_endpoint(global_api: MockAPI, call: Caller) -> None:
+    api = global_api
+    api.add(200, reconciliations.LISTED_DEDICATED_ACCOUNT)
+    reconciliation = call(rayacash.Reconciliation, "create", coelsa_id=" k3p8q1t6w9z2b5d7f4h0jm ")
+    assert type(reconciliation) is rayacash.Reconciliation
+    assert type(reconciliation.listed) is rayacash.DedicatedAccountTransfer
+    assert reconciliation.dedicated_account == dedicated.CVU
+    assert (api.last.method, api.last.url.path) == ("POST", "/v1/reconciliations")
+    # Tal cual: los espacios y las minúsculas los saca la API.
+    assert json.loads(api.last.content) == {"coelsa_id": " k3p8q1t6w9z2b5d7f4h0jm "}
+    assert api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+    assert "idempotency-key" not in api.last.headers
+
+    api.add(200, reconciliations.NOT_FOUND)
+    not_found = call(
+        rayacash.Reconciliation, "create", coelsa_id=reconciliations.NOT_FOUND["coelsa_id"]
+    )
+    assert (not_found.status, not_found.listed) == ("not_found", None)
+    assert "idempotency-key" not in api.last.headers
+
+
+def test_reconciliation_in_the_global_style_checks_the_same_shapes(
+    global_api: MockAPI, call: Caller
+) -> None:
+    reconciliation: Any = rayacash.Reconciliation  # llamadas que el type checker ya rechaza
+    with pytest.raises(TypeError, match=r"^coelsa_id tiene que ser un str: .*, no int\.$"):
+        call(reconciliation, "create", coelsa_id=8812)
+    with pytest.raises(TypeError, match="coelsa_id"):
+        call(reconciliation, "create")
+    with pytest.raises(TypeError, match="positional"):
+        call(reconciliation, "create", reconciliations.COELSA_ID)
+    with pytest.raises(TypeError, match="idempotency_key"):
+        call(reconciliation, "create", coelsa_id=reconciliations.COELSA_ID, idempotency_key="k")
+    with pytest.raises(TypeError, match="idempotency_key"):
+        call(
+            reconciliation,
+            "create",
+            coelsa_id=reconciliations.COELSA_ID,
+            options={"idempotency_key": "k"},
+        )
+    with pytest.raises(TypeError, match="coelsaId"):
+        call(reconciliation, "create", coelsaId=reconciliations.COELSA_ID)
+    assert global_api.requests == []
+
+
+def test_reconciliation_listed_in_the_global_style_uses_the_global_config(
+    global_api: MockAPI, call: Caller
+) -> None:
+    # El Payment de listed se reembolsa con la configuración global, como uno de
+    # rayacash.Payment.retrieve.
+    global_api.add(200, reconciliations.LISTED_PAYMENT)
+    payment = rayacash.Reconciliation.create(coelsa_id=reconciliations.COELSA_ID).listed
+    assert isinstance(payment, rayacash.Payment)
+    global_api.add(200, PAYMENT_REFUNDED)
+    call(payment, "refund", idempotency_key="r-1")
+    assert global_api.last.url.path == f"/v1/payments/{PAYMENT_ID}/refund"
+    assert global_api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+
+
+def test_reconciliation_with_a_key_per_call(api: MockAPI, call: Caller) -> None:
+    rayacash.http_client = api.sync_client()
+    rayacash.async_http_client = api.async_client()
+    api.add(200, reconciliations.RECEIVED_PAYMENT)
+    call(
+        rayacash.Reconciliation,
+        "create",
+        coelsa_id=reconciliations.COELSA_ID,
+        options={"api_key": OTHER_KEY},
+    )
+    assert api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+
+
+def test_reconciliation_without_any_key(api: MockAPI, call: Caller) -> None:
+    rayacash.http_client = api.sync_client()
+    rayacash.async_http_client = api.async_client()
+    with pytest.raises(rayacash.AuthenticationError) as info:
+        call(rayacash.Reconciliation, "create", coelsa_id=reconciliations.COELSA_ID)
+    assert info.value.code == "API_KEY_MISSING"
     assert api.requests == []

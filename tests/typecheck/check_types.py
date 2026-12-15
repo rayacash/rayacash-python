@@ -24,6 +24,7 @@ from rayacash._psp_service import (
     PspService,
     PspTransferService,
 )
+from rayacash._reconciliation_service import ReconciliationService
 from rayacash._sandbox_helpers_service import SandboxHelpersService, SandboxPaymentHelpersService
 
 
@@ -989,7 +990,7 @@ def dedicated_accounts_style(client: rayacash.RayaClient, event: rayacash.Event)
     assert_type(account.close(), rayacash.DedicatedAccount)
     assert_type(account.close(idempotency_key="c"), rayacash.DedicatedAccount)
 
-    # Las transferencias llegan solo en los eventos.
+    # Las transferencias llegan en los eventos (y en el listed de una conciliación).
     obj = event.data.object
     if isinstance(obj, rayacash.DedicatedAccountTransfer):
         assert_type(obj.id, str)
@@ -1088,3 +1089,111 @@ async def dedicated_accounts_calls_that_do_not_type(
     await accounts.create_async(alias=8812)  # type: ignore[arg-type]
     rayacash.DedicatedAccount.close()  # type: ignore[call-arg]
     rayacash.DedicatedAccount.retrieve(123360268641645335)  # type: ignore[arg-type]
+
+
+def reconciliations_style(client: rayacash.RayaClient) -> None:
+    # El servicio cuelga del cliente y tiene nombre, aunque (como los demás) no se exporta.
+    assert_type(client.reconciliations, ReconciliationService)
+
+    reconciliation = client.reconciliations.create(coelsa_id="M8R2T5W1Z4C7F0H3K6N9PQ")
+    assert_type(reconciliation, rayacash.Reconciliation)
+    assert_type(reconciliation.object, Literal["reconciliation"])
+    assert_type(reconciliation.coelsa_id, str)
+    # status y destination son strings abiertos (pueden sumarse valores): un valor nuevo se
+    # compara sin errores.
+    assert_type(reconciliation.status, str)
+    if reconciliation.status == "un_estado_nuevo":
+        pass
+    assert_type(reconciliation.destination, Optional[str])
+    if reconciliation.destination == "otro_destino":
+        pass
+    assert_type(reconciliation.dedicated_account, Optional[str])
+    # transfer es la clase anidada (lo que informa la red de transferencias), no rayacash.Transfer.
+    assert_type(reconciliation.transfer, Optional[rayacash.Reconciliation.Transfer])
+    if reconciliation.transfer is not None:
+        assert_type(reconciliation.transfer.amount, Optional[float])
+        assert_type(reconciliation.transfer.created_at, Optional[str])
+        assert_type(reconciliation.transfer.payer_name, Optional[str])
+    # listed es el objeto de la API (la Transfer de transfers, no la anidada), o None.
+    assert_type(
+        reconciliation.listed,
+        Optional[Union[rayacash.Payment, rayacash.Transfer, rayacash.DedicatedAccountTransfer]],
+    )
+    listed = reconciliation.listed
+    if isinstance(listed, rayacash.Payment):
+        assert_type(listed.payer, Optional[rayacash.Payment.Payer])
+        assert_type(listed.refund(), rayacash.Payment)
+    elif isinstance(listed, rayacash.Transfer):
+        assert_type(listed.counterparty, rayacash.Transfer.Counterparty)
+        assert_type(listed.reference, Optional[str])
+    elif isinstance(listed, rayacash.DedicatedAccountTransfer):
+        assert_type(listed.dedicated_account, str)
+        assert_type(listed.payer, Optional[rayacash.DedicatedAccountTransfer.Payer])
+    assert_type(reconciliation.returned, Optional[rayacash.Reconciliation.Returned])
+    if reconciliation.returned is not None:
+        # returned.status y returned.reason también son strings abiertos.
+        assert_type(reconciliation.returned.status, str)
+        if reconciliation.returned.status == "nuevo_estado":
+            pass
+        assert_type(reconciliation.returned.reason, Optional[str])
+        assert_type(reconciliation.returned.returned_at, Optional[str])
+
+    reconciliations = client.reconciliations
+    assert_type(
+        reconciliations.create(coelsa_id="x", options={"timeout": 10}), rayacash.Reconciliation
+    )
+    assert_type(
+        reconciliations.create(coelsa_id="x", options={"api_key": "raya_sk_live_x"}),
+        rayacash.Reconciliation,
+    )
+
+
+async def reconciliations_async_style(client: rayacash.RayaClient) -> None:
+    assert_type(
+        await client.reconciliations.create_async(coelsa_id="M8R2T5W1Z4C7F0H3K6N9PQ"),
+        rayacash.Reconciliation,
+    )
+    assert_type(
+        await client.reconciliations.create_async(
+            coelsa_id="x", options={"max_network_retries": 0}
+        ),
+        rayacash.Reconciliation,
+    )
+
+
+def reconciliations_global_style() -> None:
+    assert_type(rayacash.Reconciliation.create(coelsa_id="x"), rayacash.Reconciliation)
+    assert_type(
+        rayacash.Reconciliation.create(coelsa_id="x", options={"api_key": "raya_sk_live_x"}),
+        rayacash.Reconciliation,
+    )
+    assert_type(
+        rayacash.Reconciliation.construct_from({"object": "reconciliation"}),
+        rayacash.Reconciliation,
+    )
+
+
+async def reconciliations_global_async_style() -> None:
+    assert_type(await rayacash.Reconciliation.create_async(coelsa_id="x"), rayacash.Reconciliation)
+
+
+async def reconciliations_calls_that_do_not_type(client: rayacash.RayaClient) -> None:
+    # Lo que nunca puede andar no tipa: sin coelsa_id, por posición, algo que no es un str, con
+    # idempotency_key (como parámetro o en options), con el nombre de Node.js o el del dashboard, y
+    # lo que no existe (consultar por id, listar). mypy exige que cada ignore haga falta
+    # (warn_unused_ignores, de --strict).
+    reconciliations = client.reconciliations
+    reconciliations.create()  # type: ignore[call-arg]
+    reconciliations.create("M8R2T5W1Z4C7F0H3K6N9PQ")  # type: ignore[call-arg]
+    reconciliations.create(coelsa_id=8812)  # type: ignore[arg-type]
+    reconciliations.create(coelsa_id=None)  # type: ignore[arg-type]
+    reconciliations.create(coelsa_id="x", idempotency_key="k")  # type: ignore[call-arg]
+    reconciliations.create(coelsa_id="x", options={"idempotency_key": "k"})  # type: ignore[arg-type]
+    reconciliations.create(coelsaId="x")  # type: ignore[call-arg]
+    reconciliations.create(id_coelsa="x")  # type: ignore[call-arg]
+    reconciliations.retrieve("x")  # type: ignore[attr-defined]
+    reconciliations.list()  # type: ignore[attr-defined]
+    await reconciliations.create_async(coelsa_id=8812)  # type: ignore[arg-type]
+    rayacash.Reconciliation.create()  # type: ignore[call-arg]
+    rayacash.Reconciliation.create(coelsa_id=8812)  # type: ignore[arg-type]
+    await rayacash.Reconciliation.create_async(coelsa_id="x", idempotency_key="k")  # type: ignore[call-arg]

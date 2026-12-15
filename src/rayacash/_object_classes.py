@@ -20,6 +20,7 @@ from rayacash._psp_customer import PspCustomer
 from rayacash._psp_document_request import PspDocumentRequest
 from rayacash._psp_transfer import PspTransfer
 from rayacash._raya_object import RayaObject
+from rayacash._reconciliation import Reconciliation
 from rayacash._transfer import Transfer
 from rayacash._user import User
 
@@ -34,7 +35,8 @@ OBJECT_CLASSES: dict[str, type[RayaObject]] = {
     "checkout": ConnectOrder,  # legacy (1.1.0)
     "connect.order": ConnectOrder,
     "connect.payout": ConnectPayout,
-    # Una cuenta dedicada y una transferencia a una de ellas (esta, solo en los eventos).
+    # Una cuenta dedicada y una transferencia a una de ellas (esta, en los eventos y en el listed
+    # de una conciliación).
     "dedicated_account": DedicatedAccount,
     "dedicated_account.transfer": DedicatedAccountTransfer,
     "event": Event,
@@ -52,6 +54,10 @@ OBJECT_CLASSES: dict[str, type[RayaObject]] = {
     "psp.customer_balance": PspCustomerBalance,
     "psp.document_request": PspDocumentRequest,
     "psp.transfer": PspTransfer,
+    # La respuesta de una conciliación (sin id). Su transfer (sin object) es
+    # Reconciliation.Transfer y su listed, la clase de su object (Payment, Transfer o
+    # DedicatedAccountTransfer).
+    "reconciliation": Reconciliation,
     "transfer": Transfer,
     "user": User,
 }

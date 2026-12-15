@@ -24,6 +24,11 @@ Cuentas dedicadas (un CVU fijo para cada cliente que te paga, con tu clave secre
     account = client.dedicated_accounts.create(amount=45000, external_reference="cliente-8812")
     print(account.cvu, account.alias)  # lo que le mostrás a tu cliente
 
+Conciliación (dónde está una transferencia que te hicieron, por su COELSA ID; solo consulta)::
+
+    reconciliation = client.reconciliations.create(coelsa_id="M8R2T5W1Z4C7F0H3K6N9PQ")
+    print(reconciliation.status)  # listed: ya la registramos, en reconciliation.listed
+
 Raya Connect (cobrar a nombre de otra cuenta con tu comisión)::
 
     token = client.oauth.token(client_id, client_secret, code, redirect_uri)
@@ -74,10 +79,10 @@ from rayacash._version import VERSION
 __version__ = VERSION
 
 # --- Configuración del estilo global -------------------------------------------------------
-# Solo la usan rayacash.Balance / Transfer / Payment / Merchant / DedicatedAccount / OAuth / User /
-# ConnectOrder / ConnectPayout / IdentityVerification / PspCustomer / PspTransfer / PspBalance /
-# Invoice. Un RayaClient tiene la suya, salvo el logging (log y RAYA_LOG), que vale para todo el
-# proceso.
+# Solo la usan rayacash.Balance / Transfer / Payment / Merchant / DedicatedAccount /
+# Reconciliation / OAuth / User / ConnectOrder / ConnectPayout / IdentityVerification /
+# PspCustomer / PspTransfer / PspBalance / Invoice. Un RayaClient tiene la suya, salvo el logging
+# (log y RAYA_LOG), que vale para todo el proceso.
 
 #: Tu clave secreta (raya_sk_live_…) o el access_token de una cuenta conectada (raya_at_live_…);
 #: en un sandbox, sus pares de prueba (raya_sk_test_… o raya_at_test_…). Si es None, se lee de la
@@ -169,6 +174,7 @@ from rayacash._psp_transfer import (  # noqa: E402
     PspTransferStatus,
 )
 from rayacash._raya_object import RayaObject  # noqa: E402
+from rayacash._reconciliation import Reconciliation  # noqa: E402
 from rayacash._request_options import RequestOptions  # noqa: E402
 from rayacash._response import RayaResponse  # noqa: E402
 from rayacash._transfer import Transfer, TransferDirection, TransferStatus  # noqa: E402
@@ -265,6 +271,7 @@ __all__ = [
     "RayaError",
     "RayaObject",
     "RayaResponse",
+    "Reconciliation",
     "RequestOptions",
     "SignatureVerificationError",
     "Transfer",

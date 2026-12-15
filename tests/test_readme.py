@@ -6,6 +6,7 @@ import ast
 import importlib.util
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,6 +14,7 @@ import rayacash
 from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
+from tests import fixtures_reconciliations as reconciliations
 
 ROOT = Path(__file__).resolve().parent.parent
 README = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -784,16 +786,17 @@ DEDICATED_ACCOUNTS_NO_SENSITIVE_DATA_NOTE = (
 
 
 def test_the_readme_covers_dedicated_accounts() -> None:
-    # Va justo después de «Merchants» y antes de «Raya Connect», con su entrada en el índice y el
-    # último ítem de «Antes de empezar».
+    # Va justo después de «Merchants» y antes de «Conciliación» (y de «Raya Connect»), con su
+    # entrada en el índice y el último ítem de «Antes de empezar».
     contents = README[README.index("## Contenido\n") : README.index("## Antes de empezar\n")]
     assert (
         "- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n"
-        "- [Raya Connect](#raya-connect)\n"
+        "- [Conciliación](#conciliación)\n- [Raya Connect](#raya-connect)\n"
     ) in contents
     assert (
         README.index("\n## Merchants\n")
         < README.index("\n## Cuentas dedicadas\n")
+        < README.index("\n## Conciliación\n")
         < README.index("\n## Raya Connect\n")
     )
     before = README[README.index("## Antes de empezar\n") : README.index("## Instalación\n")]
@@ -808,7 +811,7 @@ def test_the_readme_covers_dedicated_accounts() -> None:
         "Ver [Cuentas dedicadas](#cuentas-dedicadas)."
     )
     assert "API_NOT_ENABLED" not in items[-1]
-    section = README[README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")]
+    section = README[README.index("## Cuentas dedicadas\n") : README.index("## Conciliación\n")]
     assert "https://raya.cash/api/dedicated-accounts" in section
     assert "Va con tu clave secreta. `client.dedicated_accounts` existe desde la 1.6.0." in section
     (own_errors,) = [
@@ -1003,7 +1006,7 @@ def test_the_dedicated_accounts_docs_never_name_who_pays() -> None:
     banned = re.compile("|".join([*fragments, "matr[ií]" + "cula"]), flags=re.IGNORECASE)
     texts = {
         "README.md#cuentas-dedicadas": README[
-            README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")
+            README.index("## Cuentas dedicadas\n") : README.index("## Conciliación\n")
         ],
         "CHANGELOG.md (cuentas dedicadas)": _changelog_dedicated_accounts(),
         "CHANGELOG.md (1.6.1)": _changelog_1_6_1(),
@@ -1029,7 +1032,7 @@ def test_the_dedicated_accounts_docs_never_say_they_are_enabled_account_by_accou
     (item,) = [line for line in before.split("\n") if "**Para darle un CVU fijo" in line]
     texts = {
         "README.md#cuentas-dedicadas": README[
-            README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")
+            README.index("## Cuentas dedicadas\n") : README.index("## Conciliación\n")
         ],
         "README.md#antes-de-empezar (cuentas dedicadas)": item,
         "CHANGELOG.md (cuentas dedicadas)": _changelog_dedicated_accounts(),
@@ -1062,7 +1065,7 @@ def test_the_dedicated_accounts_docs_scope_the_daily_cap_and_the_record() -> Non
     # la clave en uso, la cuenta pudo crearse: se reintenta con la misma clave.
     texts = {
         "README.md#cuentas-dedicadas": README[
-            README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")
+            README.index("## Cuentas dedicadas\n") : README.index("## Conciliación\n")
         ],
         "README.md#webhooks": README[README.index("## Webhooks\n") : README.index("## Sandbox\n")],
         "CHANGELOG.md (cuentas dedicadas)": _changelog_dedicated_accounts(),
@@ -1133,7 +1136,7 @@ def test_the_readme_covers_single_use_dedicated_accounts() -> None:
     # aceptamos), los dos eventos llegan en cualquier orden, las que no aceptamos no la usan, las
     # de después y la segunda de dos a la vez se devuelven, y se puede cerrar antes. closed_by es
     # un string abierto, como status.
-    section = README[README.index("## Cuentas dedicadas\n") : README.index("## Raya Connect\n")]
+    section = README[README.index("## Cuentas dedicadas\n") : README.index("## Conciliación\n")]
     step_1 = section[section.index("**1. Creala.**") : section.index("**2. Mostrale el CVU")]
     (example,) = [block for block in BLOCKS if "single_use=True" in block]
     assert example in step_1
@@ -1231,3 +1234,436 @@ def test_the_changelog_brings_the_alias_back() -> None:
         assert text in previous, text
     for text in ("6 a 20", "Para elegirlo", "`alias`, `amount`"):
         assert text not in previous, text
+
+
+# --- Conciliación: la sección del README, el ejemplo y el CHANGELOG -------------------------------
+
+RECONCILIATION_STATUSES = (
+    "listed",
+    "received",
+    "returned",
+    "not_credited",
+    "support",
+    "not_found",
+)
+# Lo que lee quien integra la conciliación, además de su sección del README y de su entrada del
+# CHANGELOG.
+RECONCILIATION_SOURCES = (
+    "src/rayacash/_reconciliation.py",
+    "src/rayacash/_reconciliation_service.py",
+    "examples/conciliar_una_transferencia.py",
+)
+
+
+def _reconciliation_section() -> str:
+    return README[README.index("## Conciliación\n") : README.index("## Raya Connect\n")]
+
+
+def _changelog_1_7_0() -> str:
+    """La entrada de la 1.7.0 (toda de la conciliación)."""
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    return changelog[changelog.index("## 1.7.0\n") : changelog.index("\n## 1.6.2\n")]
+
+
+def test_the_readme_covers_reconciliations() -> None:
+    # Va justo después de «Cuentas dedicadas» (cubre las transferencias a tu CVU, a tus pagos y a
+    # tus cuentas dedicadas) y antes de «Raya Connect», con su entrada en el índice. No suma un
+    # ítem a «Antes de empezar»: alcanza con la clave secreta.
+    contents = README[README.index("## Contenido\n") : README.index("## Antes de empezar\n")]
+    assert (
+        "- [Cuentas dedicadas](#cuentas-dedicadas)\n- [Conciliación](#conciliación)\n"
+        "- [Raya Connect](#raya-connect)\n"
+    ) in contents
+    assert (
+        README.index("\n## Cuentas dedicadas\n")
+        < README.index("\n## Conciliación\n")
+        < README.index("\n## Raya Connect\n")
+    )
+    before = README[README.index("## Antes de empezar\n") : README.index("## Instalación\n")]
+    assert "reconciliations" not in before
+    assert "[Conciliación](#conciliación)" in README[: README.index("## Contenido\n")]
+    section = _reconciliation_section()
+    for text in (
+        "https://raya.cash/api/reconciliations",
+        "Va con tu clave secreta. `client.reconciliations` existe desde la 1.7.0.",
+        "**Es solo una consulta: no acredita ni devuelve nada.**",
+        # Dónde está el COELSA ID y que es la reference de una Transfer o de una
+        # DedicatedAccountTransfer.
+        "El COELSA ID está en el comprobante de la transferencia; en algunos bancos figura como "
+        "«Código de identificación». Tiene 22 letras y números",
+        "la `reference` de una `Transfer` o de una `DedicatedAccountTransfer`",
+        "los espacios y las minúsculas los sacamos nosotros",
+        # A qué transferencias sirve (un pago tuyo, también de Raya Connect a tu nombre) y a cuáles
+        # no: las de los CVUs de tus clientes de Raya PSP y los pagos que tu app de Raya Connect
+        # cobra para otros. Justo después, la excepción: una a un cliente de Raya PSP que ya
+        # registramos es listed, en account y sin objeto.
+        "a tus pagos (de la API, de un link de pago, de Raya.js o de Raya Connect a tu nombre)",
+        "No sirve para las transferencias a los CVUs de tus clientes de Raya PSP ni para los "
+        "pagos que tu app de Raya Connect cobra para tus cuentas conectadas: esas responden "
+        "`not_found`. La excepción es una transferencia a un cliente de Raya PSP que ya "
+        "registramos: responde `listed`, con `destination` en `account` y `listed` en `None`. "
+        "**Es solo una consulta",
+        # destination: a dónde fue, con la excepción de Raya PSP en account.
+        "\n- **`destination`** dice a dónde fue. `account` es tu CVU: un depósito en tu cuenta "
+        "(o, ya registrada, una transferencia al CVU de un cliente tuyo de Raya PSP). `payment` "
+        "es el CVU de un pago tuyo: de la API, de un link de pago, de Raya.js o de Raya Connect a "
+        "tu nombre. `dedicated_account` es una de tus cuentas dedicadas, con su CVU en "
+        "`dedicated_account`. Es `None` solo en `not_found`.\n",
+        # La tabla de los estados abre con lo que pasó (como en Node).
+        "La respuesta es siempre una `Reconciliation`, también si no la encontramos. Lo que pasó "
+        "está en `status`:\n\n| `status` | Qué quiere decir | Qué hacer |\n",
+        # listed: registrada no quiere decir cobrada. Se entrega según el status de su objeto (que
+        # tiene su clase por object), y puede ser None.
+        "| `listed` | Ya la registramos: está en tus movimientos, en el objeto de `listed`. | "
+        "Mirá el `status` de ese objeto: entregá solo con un pago `succeeded`, una transferencia "
+        "`completed` o una transferencia de cuenta dedicada `received` (un pago `failed` o "
+        "`refunded`, o una transferencia `returned`, no suman a tu saldo). Si `listed` es `None`, "
+        "no la des por cobrada: mirala en Transacciones, en el dashboard. |",
+        "un `Payment` (como el de `payments.retrieve`)",
+        "una `Transfer` (un depósito a tu CVU, como el de `transfers.retrieve`)",
+        "una `DedicatedAccountTransfer` (como la de sus eventos)",
+        "Antes de entregar, mirá su `status`",
+        "Puede ser `None` aunque esté registrada: lo que no tiene un objeto en esta API (por "
+        "ejemplo, un pago de la integración anterior, o una transferencia a una cuenta dedicada "
+        "que no aceptamos y todavía estamos devolviendo).",
+        # returned: normalmente se la devolvemos, pero no siempre. Qué hacer según en qué está.
+        "| `returned` | Llegó, pero ningún pago la tomó y no suma a tu saldo. Normalmente se la "
+        "devolvemos automáticamente a quien la hizo: `returned` dice en qué está. | No entregues "
+        "nada. Con `returning` o `returned`, si quien te pagó todavía te debe, pedile que vuelva "
+        "a pagar; con `review` o `closed`, escribinos a soporte@raya.cash con el comprobante. |",
+        "`status` es `returning` (se la estamos devolviendo), `returned` (se la devolvimos: "
+        "`returned_at` dice cuándo), `review` (la estamos revisando antes de devolverla) o "
+        "`closed` (no la devolvemos automáticamente: si tenés dudas, escribinos a "
+        "soporte@raya.cash)",
+        # El webhook que llega después de un received, por destino, y la regla de las 24 h.
+        "`transfer.received` en tu CVU",
+        "`payment.succeeded` (o `payment.failed`, si transfirieron de menos) en un pago",
+        "`dedicated_account.transfer_received` (o `dedicated_account.transfer_returned`, si no "
+        "la aceptamos) en una cuenta dedicada",
+        "Si el pago ya no la toma (por ejemplo, porque venció), no hay evento: la conciliación "
+        "pasa a decir `returned`.",
+        "Si pasaron más de 24 h desde la transferencia y el aviso no llegó, ya no sale `received` "
+        "sino `support`.",
+        # not_found: un 200, sin distinguir lo ajeno de lo que no existe.
+        "**`not_found` no es un error:** responde `200`",
+        "No distinguimos una transferencia que no existe de una que no es tuya",
+        "Una que salió de tu cuenta también da `not_found`",
+        "son strings abiertos",
+        # Sin idempotency_key, lo que mira el SDK y lo que responde la API.
+        "No lleva `idempotency_key`: solo consulta",
+        "(pasarla, también en `options`, es `TypeError`, sin mandar nada)",
+        "el SDK solo mira que `coelsa_id` sea un `str`",
+        '`code == "PARAMETER_INVALID"` y `error.param == "coelsa_id"`',
+        '`code == "BANK_UNAVAILABLE"`',
+        "`TEMPORARILY_UNAVAILABLE`",
+        "`RateLimitError`",
+        '`code == "SANDBOX_NOT_SUPPORTED"`',
+        "Como solo consulta, probala con la clave secreta de tu cuenta (`raya_sk_live_…`).",
+        "`rayacash.Reconciliation.create(...)`",
+    ):
+        assert text in section, text
+    # Los mensajes de la API para coelsa_id, literales.
+    for message in (
+        reconciliations.COELSA_ID_INVALID_MESSAGE,
+        reconciliations.COELSA_ID_DIGITS_MESSAGE,
+        reconciliations.COELSA_ID_SANDBOX_MESSAGE,
+    ):
+        assert f"«{message}»" in section, message
+    # Los seis estados, con qué quiere decir cada uno y qué hacer.
+    for status in RECONCILIATION_STATUSES:
+        assert f"| `{status}` | " in section, status
+    for reason in ("no_payment", "expired_unpaid", "canceled", "paid", "failed", "refunded"):
+        assert f"`{reason}`" in section, reason
+    for returned_status in ("returning", "returned", "review", "closed"):
+        assert f"`{returned_status}`" in section, returned_status
+    # La tabla con el método y su firma.
+    assert (
+        "| `client.reconciliations.create(*, coelsa_id, options=None)` | "
+        "`POST /v1/reconciliations` |"
+    ) in section
+    # El ejemplo: con el COELSA ID de la referencia y el listed con su clase.
+    (example,) = [block for block in BLOCKS if "reconciliations.create(" in block]
+    assert 'client.reconciliations.create(coelsa_id="M8R2T5W1Z4C7F0H3K6N9PQ")' in example
+    assert "isinstance(reconciliation.listed, rayacash.Payment)" in example
+    assert example in section
+    # La sección cierra con el ejemplo completo, en un párrafo aparte.
+    assert section.endswith(
+        "probala con la clave secreta de tu cuenta (`raya_sk_live_…`).\n\nHay un ejemplo completo "
+        "en [`examples/conciliar_una_transferencia.py`](examples/conciliar_una_transferencia.py)."
+        "\n\n"
+    )
+    # Estilo global, Idempotencia (el tercer POST sin clave), Sandbox (todavía no) y Seguridad.
+    global_style = README[README.index("## Estilo global\n") : README.index("## Async\n")]
+    assert "`rayacash.Reconciliation.create(...)` ([Conciliación](#conciliación))" in global_style
+    idempotency = README[
+        README.index("## Idempotencia\n") : README.index("## Reintentos y timeouts\n")
+    ]
+    assert "`reconciliations.create` ([Conciliación](#conciliación)) no lleva" in idempotency
+    assert (
+        "Con `oauth.token` y `test_helpers.payments.simulate_transfer`, son los tres POST sin "
+        "`Idempotency-Key`."
+    ) in idempotency
+    sandbox = README[
+        README.index("\n## Sandbox\n") : README.index("\n## Tests de tu integración\n")
+    ]
+    assert "y la conciliación (`client.reconciliations`) responden" in sandbox
+    security = README[
+        README.index("\n## Seguridad\n") : README.index("\n## Versionado y compatibilidad\n")
+    ]
+    assert (
+        "\n- **El nombre de quien te transfirió también es un dato personal:** el "
+        "`transfer.payer_name` de una [conciliación](#conciliación), y los datos de quien pagó o "
+        "transfirió en su `listed`. No los loguees (`print(reconciliation)` los muestra).\n"
+    ) in security
+
+
+def test_the_reconciliation_docs_never_name_the_network_or_internals() -> None:
+    # Fuera del rótulo «COELSA ID» (y del parámetro coelsa_id), ni la red ni la entidad que emite
+    # los CVUs, cómo los guardamos, los interruptores o los pilotos; nunca que el banco verifica,
+    # acepta o rechaza (el banco aparece solo en «su banco o billetera» y en «en algunos bancos»,
+    # del comprobante); sin precios ni los números de los límites.
+    texts = {
+        "README.md#conciliación": _reconciliation_section(),
+        "CHANGELOG.md (1.7.0)": _changelog_1_7_0(),
+    }
+    texts.update(
+        {path: (ROOT / path).read_text(encoding="utf-8") for path in RECONCILIATION_SOURCES}
+    )
+    for name, text in texts.items():
+        assert "COELSA ID" in text, name  # el recorte es el correcto
+        for match in re.findall(r"coelsa\w*(?: ID)?", text, flags=re.IGNORECASE):
+            assert match in ("COELSA ID", "coelsa_id"), (name, match)
+        lowered = " ".join(text.lower().split())  # sin cortes de línea
+        for word in ("pool", "interruptor", "philidor", "coinag", "piloto", "30718257073"):
+            assert word not in lowered, (name, word)
+        allowed = lowered.replace("su banco o billetera", "").replace("en algunos bancos", "")
+        assert "banco" not in allowed, name
+        assert not re.search(r"\$\s?\d|\bARS\s?\d|\bUSD\s?\d", text), name
+        assert not re.search(r"\d+\s*(?:por|/)\s*(?:minuto|hora|min\b)", lowered), name
+    # El guard funciona: «Coelsa» suelto no pasa.
+    assert re.findall(r"coelsa\w*(?: ID)?", "la red Coelsa", flags=re.IGNORECASE) == ["Coelsa"]
+
+
+def test_the_reconciliation_docs_never_take_the_money_for_granted() -> None:
+    # Registrada no quiere decir cobrada: un pago failed o refunded, o una transferencia returned,
+    # también son listed, y listed puede ser None. Y una devolución es normalmente automática, pero
+    # no siempre (review, closed). Nada de lo que lee quien integra la conciliación lo da por hecho,
+    # ni le pide probarla con «tu clave real» en vez de la clave secreta de su cuenta.
+    texts = {
+        "README.md#conciliación": _reconciliation_section(),
+        "CHANGELOG.md (1.7.0)": _changelog_1_7_0(),
+    }
+    for path in (*RECONCILIATION_SOURCES, "src/rayacash/_dedicated_account_transfer.py"):
+        texts[path] = (ROOT / path).read_text(encoding="utf-8")
+    init = (ROOT / "src" / "rayacash" / "__init__.py").read_text(encoding="utf-8")
+    texts["src/rayacash/__init__.py (conciliación)"] = init[
+        init.index("Conciliación (") : init.index("Raya Connect (")
+    ]
+    never = (
+        "ya está en tu cuenta",
+        "esté en tu cuenta",
+        "ya la tenés",
+        "no con `listed`",
+        "no con ``listed``",
+        "devuelve sola",
+        "devolvemos sola",
+        "la plata vuelve",
+        "si se está devolviendo",
+        "clave real",
+        # Lo que pasó está en status (como en Node), nunca «Decidí con su status».
+        "decidí con su `status`",
+        "decidí con su ``status``",
+        "decidí con `status`",
+        "decidí con ``status``",
+    )
+    for name, text in texts.items():
+        assert "reconciliation" in text, name  # el recorte es el correcto
+        flat = " ".join(text.lower().split())  # sin cortes de línea
+        for phrase in never:
+            assert phrase not in flat, (name, phrase)
+    # Lo que dice el servicio, el que muestran mypy y el IDE: con qué status del objeto se entrega.
+    service = " ".join(texts["src/rayacash/_reconciliation_service.py"].split())
+    # En el modelo, los campos se documentan con «#:», línea por línea.
+    model = " ".join(re.sub(r"\n\s*#:", " ", texts["src/rayacash/_reconciliation.py"]).split())
+    rule = (
+        "Nunca entregues con ``received``. En ``listed``, mirá el ``status`` del objeto: entregá "
+        "solo con un ``Payment`` ``succeeded``, una ``Transfer`` ``completed`` o una "
+        "``DedicatedAccountTransfer`` ``received``."
+    )
+    assert rule in service
+    assert rule in model
+    for text in (
+        "``payment.succeeded`` (o ``payment.failed``, si transfirieron de menos) en un pago",
+        "``dedicated_account.transfer_received`` (o ``dedicated_account.transfer_returned``, si "
+        "no la aceptamos) en una cuenta dedicada",
+        "Normalmente se la devolvemos automáticamente a quien la hizo",
+        "con ``review`` o ``closed``, escribinos a soporte@raya.cash con el comprobante",
+        "No sirve para las transferencias a los CVUs de tus clientes de Raya PSP ni para los "
+        "pagos que tu app de Raya Connect cobra para tus cuentas conectadas: esas responden "
+        "``not_found``. La excepción es una transferencia a un cliente de Raya PSP que ya "
+        "registramos: responde ``listed``, con ``destination`` en ``account`` y ``listed`` en "
+        "``None``. Es solo una consulta",
+        "probala con la clave secreta de tu cuenta (``raya_sk_live_…``)",
+        "Lo que pasó está en ``status``:",
+    ):
+        assert text in service, text
+    for text in (
+        "Lo que pasó está en ``status``:",
+        "``account`` es tu CVU: un depósito en tu cuenta (o, ya registrada, una transferencia al "
+        "CVU de un cliente tuyo de Raya PSP).",
+        "``payment`` es el CVU de un pago tuyo: de la API, de un link de pago, de Raya.js o de "
+        "Raya Connect a tu nombre.",
+        "``dedicated_account`` es una de tus cuentas dedicadas.",
+        "``closed`` (no la devolvemos automáticamente: si tenés dudas, escribinos a "
+        "soporte@raya.cash)",
+    ):
+        assert text in model, text
+    # El guard funciona: lo encontraría con mayúsculas y partido en dos líneas.
+    assert "ya está en tu cuenta" in " ".join("Ya está en\n    tu cuenta.".lower().split())
+
+
+def test_the_reconciliation_example_describes_each_status() -> None:
+    # Una línea por resultado, distinta para cada status, sin quién transfirió (payer_name es un
+    # dato personal y la línea puede terminar en tus logs). Un status nuevo no rompe nada.
+    # Registrada no quiere decir cobrada: en listed, dice qué quiere decir el status de su objeto.
+    # En returned, nunca promete devolver una en review o closed.
+    spec = importlib.util.spec_from_file_location(
+        "conciliar_una_transferencia", ROOT / "examples" / "conciliar_una_transferencia.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    example = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(example)  # sin la API: main() solo corre como script
+    docstring = example.__doc__ or ""
+    for text in ("Solo consulta (POST /v1/reconciliations)", "SANDBOX_NOT_SUPPORTED"):
+        assert text in docstring, text
+
+    def describe(fixture: dict[str, Any]) -> str:
+        line: str = example.describe(rayacash.Reconciliation.construct_from(fixture))
+        return line
+
+    refunded_payment = {
+        **reconciliations.LISTED_PAYMENT,
+        "listed": {**reconciliations.LISTED_PAYMENT["listed"], "status": "refunded"},
+    }
+    fixtures = [
+        *reconciliations.EXAMPLES.values(),
+        reconciliations.RECEIVED_ACCOUNT,
+        reconciliations.NOT_CREDITED_PAYMENT,
+        reconciliations.SUPPORT_DEDICATED_ACCOUNT,
+        reconciliations.LISTED_DEDICATED_ACCOUNT_WITHOUT_OBJECT,
+        reconciliations.LISTED_PAYMENT_FAILED,
+        reconciliations.LISTED_DEDICATED_ACCOUNT_RETURNED,
+        refunded_payment,
+        reconciliations.RETURNED_DEDICATED_ACCOUNT,
+        reconciliations.RETURNED_PAYMENT_REVIEW,
+        reconciliations.RETURNED_PAYMENT_CLOSED,
+    ]
+    lines: dict[str, set[str]] = {}
+    for fixture in fixtures:
+        line = describe(fixture)
+        assert "Ejemplo" not in line, line
+        assert "ya está en tu cuenta" not in line.lower(), line
+        lines.setdefault(fixture["status"], set()).add(line)
+    assert set(lines) == set(RECONCILIATION_STATUSES)
+    every = [line for status_lines in lines.values() for line in status_lines]
+    assert len(every) == len(set(every))  # ningún status repite la línea de otro
+    # En listed y en returned, cada resultado tiene la suya: el objeto y su status, o en qué está
+    # la devolución.
+    for status in ("listed", "returned"):
+        same = [fixture for fixture in fixtures if fixture["status"] == status]
+        assert len(lines[status]) == len(same), status
+    # listed: suma a tu saldo solo con un pago succeeded, un depósito completed o una
+    # transferencia a una cuenta dedicada received.
+    for fixture in (
+        reconciliations.LISTED_PAYMENT,
+        reconciliations.LISTED_ACCOUNT,
+        reconciliations.LISTED_DEDICATED_ACCOUNT,
+    ):
+        line = describe(fixture)
+        assert fixture["listed"]["id"] in line, line
+        assert f" {fixture['listed']['status']} " in line, line
+        assert line.endswith(": suma a tu saldo, podés entregar."), line
+    for fixture in (
+        reconciliations.LISTED_PAYMENT_FAILED,
+        refunded_payment,
+        reconciliations.LISTED_DEDICATED_ACCOUNT_RETURNED,
+    ):
+        line = describe(fixture)
+        assert fixture["listed"]["id"] in line, line
+        assert f" {fixture['listed']['status']} " in line, line
+        assert line.endswith(": no suma a tu saldo, no entregues nada."), line
+    assert describe(reconciliations.LISTED_PAYMENT_FAILED).startswith(
+        "Está registrada como un pago failed ("
+    )
+    without_object = describe(reconciliations.LISTED_DEDICATED_ACCOUNT_WITHOUT_OBJECT)
+    assert "no la des por cobrada" in without_object
+    assert "Transacciones, en el dashboard" in without_object
+    # returned: con returning o returned, que te vuelva a pagar; con review o closed, soporte, sin
+    # prometer que se la devolvemos.
+    for fixture, said in (
+        (reconciliations.RETURNED_DEDICATED_ACCOUNT, "se la estamos devolviendo a quien la hizo"),
+        (reconciliations.RETURNED_PAYMENT, "se la devolvimos a quien la hizo"),
+    ):
+        line = describe(fixture)
+        assert said in line, line
+        assert line.endswith("Si todavía te debe, pedile que vuelva a pagar."), line
+    assert "(returned, expired_unpaid)" in describe(reconciliations.RETURNED_PAYMENT)
+    assert "(returning)" in describe(reconciliations.RETURNED_DEDICATED_ACCOUNT)  # sin motivo
+    for fixture, said in (
+        (reconciliations.RETURNED_PAYMENT_REVIEW, "la estamos revisando antes de devolverla"),
+        (reconciliations.RETURNED_PAYMENT_CLOSED, "no la devolvemos automáticamente"),
+    ):
+        line = describe(fixture)
+        assert said in line, line
+        assert line.endswith("Escribinos a soporte@raya.cash con el comprobante."), line
+        for promise in ("se la devolvemos", "se la devolvimos", "se la estamos devolviendo"):
+            assert promise not in line, (line, promise)
+    for line in lines["returned"]:
+        assert line.startswith("Llegó, pero ningún pago la tomó y no suma a tu saldo"), line
+    assert any("soporte@raya.cash" in line for line in lines["support"])
+    # Un status nuevo, o un returned.status nuevo, no rompe nada.
+    new = {**reconciliations.RECEIVED_PAYMENT, "status": "un_estado_nuevo"}
+    assert "un_estado_nuevo" in describe(new)
+    new_return = {
+        **reconciliations.RETURNED_PAYMENT,
+        "returned": {**reconciliations.RETURNED_PAYMENT["returned"], "status": "otro_nuevo"},
+    }
+    assert "(otro_nuevo, expired_unpaid): no entregues nada." in describe(new_return)
+
+
+def test_the_changelog_covers_reconciliations() -> None:
+    entry = " ".join(_changelog_1_7_0().split())
+    for text in (
+        "Conciliación: consultá por su COELSA ID dónde está una transferencia que te hicieron",
+        "a tus pagos (de la API, de un link de pago, de Raya.js o de Raya Connect a tu nombre)",
+        "No sirve para las transferencias a los CVUs de tus clientes de Raya PSP ni para los "
+        "pagos que tu app de Raya Connect cobra para tus cuentas conectadas: esas responden "
+        "`not_found`. La excepción es una transferencia a un cliente de Raya PSP que ya "
+        "registramos: responde `listed`, con `destination` en `account` y `listed` en `None`. Es "
+        "solo una consulta",
+        "Es solo una consulta: no acredita ni devuelve nada.",
+        "Todavía no está disponible en el sandbox.",
+        "Registrada no quiere decir cobrada: entregá solo con un `Payment` `succeeded`, una "
+        "`Transfer` `completed` o una `DedicatedAccountTransfer` `received`.",
+        "`client.reconciliations.create(coelsa_id=)` (`POST /v1/reconciliations`)",
+        '`status == "not_found"` no es un error',
+        "El COELSA ID viaja solo en el body, así que el SDK nunca lo loguea.",
+        "No lleva `idempotency_key`",
+        "levanta `TypeError` sin mandar nada",
+        "son los tres POST sin `Idempotency-Key`",
+        "`rayacash.Reconciliation.create(...)` y `rayacash.Reconciliation.create_async(...)`",
+        '`Reconciliation` (`"reconciliation"`, 8 claves: `object`, `coelsa_id`, `status`, '
+        "`destination`, `dedicated_account`, `transfer`, `listed` y `returned`",
+        "`Reconciliation.Transfer` (`amount`, `created_at` y `payer_name`",
+        "`Reconciliation.Returned` (`status`, `reason` y `returned_at`)",
+        "están anotados como `str`",
+        "`coelsa_id` tiene que ser un `str`",
+        '`error.param == "coelsa_id"`',
+        "Sin códigos de error nuevos: el catálogo sigue en 70.",
+        "`examples/conciliar_una_transferencia.py`",
+        "Nada de lo que ya existía cambia",
+    ):
+        assert text in entry, text
+    for status in RECONCILIATION_STATUSES:
+        assert f"`{status}`" in entry, status

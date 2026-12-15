@@ -1,4 +1,4 @@
-"""Los 45 endpoints, en sync y en async: método, ruta, query, body y headers exactos."""
+"""Los 46 endpoints, en sync y en async: método, ruta, query, body y headers exactos."""
 
 from __future__ import annotations
 
@@ -15,10 +15,12 @@ import pytest
 import rayacash
 from rayacash._dedicated_account_service import DedicatedAccountService
 from rayacash._merchant_service import MerchantService
+from rayacash._reconciliation_service import ReconciliationService
 from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
+from tests import fixtures_reconciliations as reconciliations
 from tests.fixtures import (
     BALANCE,
     OPEN_PAYMENT_ID,
@@ -5167,3 +5169,476 @@ def test_dedicated_accounts_are_not_available_in_the_sandbox_yet(
         assert info.value.code == "SANDBOX_NOT_SUPPORTED"
         assert api.last.headers["authorization"] == f"Bearer {SANDBOX_KEY}"
     assert len(api.requests) == 3
+
+
+# --- Conciliación: reconciliations.create, con la clave secreta ------------------------------
+
+RECONCILIATIONS_URL = "https://api.raya.cash/v1/reconciliations"
+TEMPORARILY_UNAVAILABLE_MESSAGE = (
+    "No pudimos procesar la request en este momento. Probá de nuevo en unos segundos."
+)
+RATE_LIMITED_MESSAGE = "Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo."
+SANDBOX_NOT_SUPPORTED_MESSAGE = "Este endpoint todavía no está disponible en un sandbox."
+# Cada resultado y la clase de su listed (None: no trae uno).
+RECONCILIATION_RESULTS: dict[str, tuple[dict[str, Any], type[rayacash.RayaObject] | None]] = {
+    "listed_payment": (reconciliations.LISTED_PAYMENT, rayacash.Payment),
+    "listed_account": (reconciliations.LISTED_ACCOUNT, rayacash.Transfer),
+    "listed_dedicated_account": (
+        reconciliations.LISTED_DEDICATED_ACCOUNT,
+        rayacash.DedicatedAccountTransfer,
+    ),
+    "received_payment": (reconciliations.RECEIVED_PAYMENT, None),
+    "received_dedicated_account": (reconciliations.RECEIVED_DEDICATED_ACCOUNT, None),
+    "returned_payment": (reconciliations.RETURNED_PAYMENT, None),
+    "not_found": (reconciliations.NOT_FOUND, None),
+    "received_account": (reconciliations.RECEIVED_ACCOUNT, None),
+    "not_credited_payment": (reconciliations.NOT_CREDITED_PAYMENT, None),
+    "support_dedicated_account": (reconciliations.SUPPORT_DEDICATED_ACCOUNT, None),
+    "listed_without_object": (reconciliations.LISTED_DEDICATED_ACCOUNT_WITHOUT_OBJECT, None),
+    # Registrada no quiere decir cobrada: un pago failed y una transferencia returned, con su clase.
+    "listed_payment_failed": (reconciliations.LISTED_PAYMENT_FAILED, rayacash.Payment),
+    "listed_dedicated_account_returned": (
+        reconciliations.LISTED_DEDICATED_ACCOUNT_RETURNED,
+        rayacash.DedicatedAccountTransfer,
+    ),
+    "returned_dedicated_account": (reconciliations.RETURNED_DEDICATED_ACCOUNT, None),
+    "returned_payment_review": (reconciliations.RETURNED_PAYMENT_REVIEW, None),
+    "returned_payment_closed": (reconciliations.RETURNED_PAYMENT_CLOSED, None),
+}
+
+
+def test_reconciliations_hang_from_the_client(client: rayacash.RayaClient) -> None:
+    # client.reconciliations, con un solo método: una consulta. Sin listar, consultar por id ni
+    # actualizar: no se guarda nada.
+    assert type(client.reconciliations) is ReconciliationService
+    for method in ("list", "list_async", "retrieve", "retrieve_async", "update"):
+        assert not hasattr(client.reconciliations, method), method
+    for service in (client.transfers, client.payments, client.dedicated_accounts):
+        assert not hasattr(service, "reconciliations")
+
+
+def test_reconciliation_create(client: rayacash.RayaClient, api: MockAPI, call: Caller) -> None:
+    api.add(200, reconciliations.LISTED_PAYMENT)
+    reconciliation = call(client.reconciliations, "create", coelsa_id=reconciliations.COELSA_ID)
+    assert type(reconciliation) is rayacash.Reconciliation
+    assert reconciliation.object == "reconciliation"
+    assert (reconciliation.coelsa_id, reconciliation.status, reconciliation.destination) == (
+        reconciliations.COELSA_ID,
+        "listed",
+        "payment",
+    )
+    assert (
+        reconciliation.dedicated_account,
+        reconciliation.transfer,
+        reconciliation.returned,
+    ) == (None, None, None)
+    payment = reconciliation.listed
+    assert type(payment) is rayacash.Payment
+    assert (payment.id, payment.status, payment.amount_received) == (PAYMENT_ID, "succeeded", 15000)
+    assert reconciliation.to_dict() == reconciliations.LISTED_PAYMENT
+    request = api.last
+    assert (request.method, str(request.url)) == ("POST", RECONCILIATIONS_URL)
+    # Solo el COELSA ID, en el body: nunca en la ruta ni en la query.
+    assert request.content == b'{"coelsa_id":"M8R2T5W1Z4C7F0H3K6N9PQ"}'
+    assert list(api.last_json().items()) == list(reconciliations.CREATE_BODY.items())
+    assert request.url.query == b""
+    assert request.headers["content-type"] == "application/json"
+    assert request.headers["authorization"] == f"Bearer {TEST_KEY}"
+    # Sin Idempotency-Key: solo consulta.
+    assert "idempotency-key" not in request.headers
+    assert reconciliation.last_response is not None
+    assert reconciliation.last_response.http_status == 200
+    assert reconciliation.last_response.request_id == "req_test00000000000000000001"
+    assert reconciliation.last_response.idempotency_key is None
+
+
+def test_reconciliation_create_sends_the_headers_of_any_post_but_the_key(
+    client: rayacash.RayaClient, api: MockAPI
+) -> None:
+    # Los mismos headers que cualquier POST con body (los de un alta de una cuenta dedicada), menos
+    # la Idempotency-Key.
+    api.add(201, dedicated.ACCOUNT_ACTIVE)
+    client.dedicated_accounts.create(amount=45000)
+    api.add(200, reconciliations.NOT_FOUND)
+    client.reconciliations.create(coelsa_id=reconciliations.NOT_FOUND["coelsa_id"])
+    with_key, without_key = api.requests
+    assert "idempotency-key" in with_key.headers
+    assert set(without_key.headers) == set(with_key.headers) - {"idempotency-key"}
+    for name in ("accept", "authorization", "content-type", "user-agent"):
+        assert without_key.headers[name] == with_key.headers[name], name
+
+
+@pytest.mark.parametrize("name", list(RECONCILIATION_RESULTS))
+def test_reconciliation_create_hydrates_each_result(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, name: str
+) -> None:
+    fixture, listed_class = RECONCILIATION_RESULTS[name]
+    api.add(200, fixture)
+    reconciliation = call(client.reconciliations, "create", coelsa_id=fixture["coelsa_id"])
+    assert type(reconciliation) is rayacash.Reconciliation
+    assert list(reconciliation) == list(fixture)
+    assert reconciliation.to_dict() == fixture
+    assert reconciliation.status == fixture["status"]
+    if listed_class is None:
+        assert reconciliation.listed is None
+    else:
+        assert type(reconciliation.listed) is listed_class
+    if fixture["transfer"] is None:
+        assert reconciliation.transfer is None
+    else:
+        assert type(reconciliation.transfer) is rayacash.Reconciliation.Transfer
+    if fixture["returned"] is None:
+        assert reconciliation.returned is None
+    else:
+        assert type(reconciliation.returned) is rayacash.Reconciliation.Returned
+    assert api.last_json() == {"coelsa_id": fixture["coelsa_id"]}
+    assert "idempotency-key" not in api.last.headers
+
+
+def test_reconciliation_not_found_is_not_an_error(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # not_found es un 200, nunca un NotFoundError: el mismo body para un COELSA ID que no existe,
+    # el de una transferencia a otra cuenta y el de una que salió de la tuya.
+    api.add(200, reconciliations.NOT_FOUND)
+    reconciliation = call(
+        client.reconciliations, "create", coelsa_id=reconciliations.NOT_FOUND["coelsa_id"]
+    )
+    assert type(reconciliation) is rayacash.Reconciliation
+    assert reconciliation.status == "not_found"
+    assert [
+        reconciliation.destination,
+        reconciliation.dedicated_account,
+        reconciliation.transfer,
+        reconciliation.listed,
+        reconciliation.returned,
+    ] == [None] * 5
+    assert reconciliation.last_response is not None
+    assert reconciliation.last_response.http_status == 200
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_reconciliation_listed_objects_use_the_client_they_came_from(
+    api: MockAPI, call: Caller
+) -> None:
+    # listed es un objeto de la API como cualquier otro: el Payment se reembolsa con el RayaClient
+    # del que vino la conciliación.
+    other = api.client(OTHER_KEY)
+    api.add(200, reconciliations.LISTED_PAYMENT)
+    payment = other.reconciliations.create(coelsa_id=reconciliations.COELSA_ID).listed
+    assert isinstance(payment, rayacash.Payment)
+    api.add(200, PAYMENT_REFUNDED)
+    refunded = call(payment, "refund", idempotency_key="r-1")
+    assert refunded.status == "refunded"
+    assert (api.last.method, api.last.url.path) == ("POST", f"/v1/payments/{PAYMENT_ID}/refund")
+    assert api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    assert api.last.headers["idempotency-key"] == "r-1"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        # Sin coelsa_id, o con el nombre de Node.js o el del dashboard: el TypeError de Python.
+        ({}, "missing 1 required keyword-only argument: 'coelsa_id'"),
+        ({"coelsaId": "M8R2T5W1Z4C7F0H3K6N9PQ"}, "unexpected keyword argument 'coelsaId'"),
+        ({"id_coelsa": "M8R2T5W1Z4C7F0H3K6N9PQ"}, "unexpected keyword argument 'id_coelsa'"),
+        # Algo que no es texto.
+        (
+            {"coelsa_id": None},
+            r"^coelsa_id tiene que ser un str: el COELSA ID del comprobante de la transferencia "
+            r"\(22 letras y números\), no NoneType\.$",
+        ),
+        ({"coelsa_id": 8812}, r"^coelsa_id tiene que ser un str: .*, no int\.$"),
+        (
+            {"coelsa_id": b"M8R2T5W1Z4C7F0H3K6N9PQ"},
+            r"^coelsa_id tiene que ser un str: .*, no bytes\.$",
+        ),
+        (
+            {"coelsa_id": ["M8R2T5W1Z4C7F0H3K6N9PQ"]},
+            r"^coelsa_id tiene que ser un str: .*, no list\.$",
+        ),
+        # Sin idempotency_key: ni como parámetro ni en options.
+        (
+            {"coelsa_id": "M8R2T5W1Z4C7F0H3K6N9PQ", "idempotency_key": "k"},
+            "unexpected keyword argument 'idempotency_key'",
+        ),
+        (
+            {"coelsa_id": "M8R2T5W1Z4C7F0H3K6N9PQ", "options": {"idempotency_key": "k"}},
+            r"^options no acepta 'idempotency_key': ",
+        ),
+        (
+            {"coelsa_id": "M8R2T5W1Z4C7F0H3K6N9PQ", "options": ["timeout"]},
+            r"^options tiene que ser un dict",
+        ),
+    ],
+    ids=[
+        "sin-coelsa_id",
+        "coelsaId",
+        "id_coelsa",
+        "None",
+        "int",
+        "bytes",
+        "list",
+        "idempotency_key",
+        "idempotency_key-en-options",
+        "options-que-no-es-un-dict",
+    ],
+)
+def test_reconciliation_create_rejects_bad_input_before_sending(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    kwargs: dict[str, Any],
+    message: str,
+) -> None:
+    with pytest.raises(TypeError, match=message):
+        call(client.reconciliations, "create", **kwargs)
+    assert api.requests == []
+
+
+def test_reconciliation_create_takes_the_coelsa_id_only_by_name(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller
+) -> None:
+    service: Any = client.reconciliations  # una llamada que el type checker ya rechaza
+    with pytest.raises(TypeError, match="positional"):
+        call(service, "create", reconciliations.COELSA_ID)
+    assert api.requests == []
+
+
+@pytest.mark.parametrize(
+    "coelsa_id",
+    ["m8r2t5w1z4c7f0h3k6n9pq", " M8R2 T5W1 Z4C7 F0H3 K6N9 PQ ", "M8R2T5W1Z4C7F0H3K6N9PQ\n"],
+)
+def test_reconciliation_create_sends_the_coelsa_id_as_you_pass_it(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, coelsa_id: str
+) -> None:
+    # Los espacios y las minúsculas los saca la API (el SDK no lo normaliza): la respuesta trae el
+    # COELSA ID normalizado.
+    api.add(200, reconciliations.LISTED_PAYMENT)
+    reconciliation = call(client.reconciliations, "create", coelsa_id=coelsa_id)
+    assert api.last_json() == {"coelsa_id": coelsa_id}
+    assert reconciliation.coelsa_id == reconciliations.COELSA_ID
+
+
+@pytest.mark.parametrize(
+    ("coelsa_id", "message"),
+    [
+        # El formato: 22 letras y números (sin contar los espacios), ASCII. Lo valida la API, con
+        # el campo en data.field: el SDK no repite la regla.
+        ("", reconciliations.COELSA_ID_INVALID_MESSAGE),
+        ("   ", reconciliations.COELSA_ID_INVALID_MESSAGE),
+        ("M8R2T5W1Z4C7F0H3K6N9P", reconciliations.COELSA_ID_INVALID_MESSAGE),
+        ("M8R2T5W1Z4C7F0H3K6N9PQX", reconciliations.COELSA_ID_INVALID_MESSAGE),
+        ("M8R2T5W1Z4C7F0H3K6N9PÑ", reconciliations.COELSA_ID_INVALID_MESSAGE),
+        # Solo dígitos: un CBU, un CVU o un número de operación.
+        (dedicated.CVU, reconciliations.COELSA_ID_DIGITS_MESSAGE),
+        # El de una transferencia simulada en un sandbox.
+        ("SBX-M8R2T5W1Z4C7F0H3K6N9PQ", reconciliations.COELSA_ID_SANDBOX_MESSAGE),
+    ],
+    ids=["vacio", "espacios", "21", "23", "no-ascii", "cvu", "sandbox"],
+)
+def test_reconciliation_create_leaves_the_format_to_the_api(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    sleeps: list[float],
+    coelsa_id: str,
+    message: str,
+) -> None:
+    api.add_error(400, "PARAMETER_INVALID", message, {"field": "coelsa_id"})
+    with pytest.raises(rayacash.InvalidRequestError) as info:
+        call(client.reconciliations, "create", coelsa_id=coelsa_id)
+    assert type(info.value) is rayacash.InvalidRequestError
+    assert info.value.code == "PARAMETER_INVALID"
+    assert info.value.message == message
+    assert info.value.param == "coelsa_id"
+    assert info.value.idempotency_key is None
+    assert api.last_json() == {"coelsa_id": coelsa_id}  # viajó tal cual
+    assert len(api.requests) == 1  # los 4xx no se reintentan
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        # No pudimos consultar la transferencia, o no pudimos procesar la request.
+        ("BANK_UNAVAILABLE", BANK_UNAVAILABLE_MESSAGE),
+        ("TEMPORARILY_UNAVAILABLE", TEMPORARILY_UNAVAILABLE_MESSAGE),
+    ],
+)
+def test_reconciliation_unavailable_is_retried_without_a_key(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    sleeps: list[float],
+    code: str,
+    message: str,
+) -> None:
+    # 503 con Retry-After: 5. Solo consulta, así que el SDK reintenta como con cualquier 503, sin
+    # Idempotency-Key y con el mismo body; si sigue, levanta el error con retry_after.
+    for _ in range(3):
+        api.add_error(503, code, message, headers={"Retry-After": "5"})
+    with pytest.raises(rayacash.APIError) as info:
+        call(client.reconciliations, "create", coelsa_id=reconciliations.COELSA_ID)
+    assert type(info.value) is rayacash.APIError
+    assert info.value.code == code
+    assert info.value.message == message
+    assert info.value.http_status == 503
+    assert info.value.retry_after == 5
+    assert info.value.idempotency_key is None
+    assert len(api.requests) == 3
+    assert sleeps == [5.0, 5.0]
+    assert all("idempotency-key" not in request.headers for request in api.requests)
+    assert len({request.content for request in api.requests}) == 1
+
+
+def test_reconciliation_answers_after_a_retry(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    api.add_error(503, "BANK_UNAVAILABLE", BANK_UNAVAILABLE_MESSAGE, headers={"Retry-After": "5"})
+    api.add(200, reconciliations.RECEIVED_PAYMENT)
+    reconciliation = call(client.reconciliations, "create", coelsa_id=reconciliations.COELSA_ID)
+    assert reconciliation.status == "received"
+    assert reconciliation.last_response is not None
+    assert reconciliation.last_response.idempotency_key is None
+    assert len(api.requests) == 2
+    assert sleeps == [5.0]
+
+
+def test_reconciliation_connection_errors_are_retried_and_promise_no_key(
+    api: MockAPI, sleeps: list[float]
+) -> None:
+    for _ in range(3):
+        api.fail_with(httpx.ConnectError("sin red"))
+    with pytest.raises(rayacash.APIConnectionError) as info:
+        api.client().reconciliations.create(coelsa_id=reconciliations.COELSA_ID)
+    assert info.value.code == "NETWORK_ERROR"
+    assert info.value.idempotency_key is None
+    assert "Idempotency-Key" not in info.value.message
+    assert len(api.requests) == 3
+    assert all("idempotency-key" not in request.headers for request in api.requests)
+    assert sleeps == [0.5, 1.0]
+
+
+def test_reconciliation_rate_limited(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # Muchas consultas seguidas: 429 con Retry-After. Con uno de 60 s o menos, el SDK espera y
+    # vuelve a consultar; con uno más largo, levanta el error con retry_after.
+    api.add_error(429, "RATE_LIMITED", RATE_LIMITED_MESSAGE, headers={"Retry-After": "2"})
+    api.add(200, reconciliations.NOT_FOUND)
+    reconciliation = call(client.reconciliations, "create", coelsa_id=reconciliations.COELSA_ID)
+    assert reconciliation.status == "not_found"
+    assert sleeps == [2.0]
+    api.add_error(429, "RATE_LIMITED", RATE_LIMITED_MESSAGE, headers={"Retry-After": "120"})
+    with pytest.raises(rayacash.RateLimitError) as info:
+        call(client.reconciliations, "create", coelsa_id=reconciliations.COELSA_ID)
+    assert info.value.code == "RATE_LIMITED"
+    assert info.value.retry_after == 120
+    assert len(api.requests) == 3
+    assert sleeps == [2.0]
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "message", "cls"),
+    [
+        # Con una clave de prueba: la conciliación todavía no está en el sandbox.
+        (
+            403,
+            "SANDBOX_NOT_SUPPORTED",
+            SANDBOX_NOT_SUPPORTED_MESSAGE,
+            rayacash.PermissionDeniedError,
+        ),
+        (403, "API_NOT_ENABLED", API_NOT_ENABLED_MESSAGE, rayacash.PermissionDeniedError),
+        # La conciliación apagada: no es un corte y no se reintenta.
+        (
+            503,
+            "API_UNAVAILABLE",
+            "La API no está disponible en este momento. Probá de nuevo más tarde.",
+            rayacash.APIError,
+        ),
+    ],
+)
+def test_reconciliation_errors_are_not_retried(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    sleeps: list[float],
+    status: int,
+    code: str,
+    message: str,
+    cls: type[rayacash.RayaError],
+) -> None:
+    api.add_error(status, code, message)
+    with pytest.raises(cls) as info:
+        call(client.reconciliations, "create", coelsa_id=reconciliations.COELSA_ID)
+    assert type(info.value) is cls
+    assert info.value.code == code
+    assert info.value.message == message
+    assert info.value.data is None
+    assert info.value.idempotency_key is None
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_reconciliation_options_per_call(
+    client: rayacash.RayaClient, api: MockAPI, sleeps: list[float]
+) -> None:
+    api.add_error(503, "BANK_UNAVAILABLE", BANK_UNAVAILABLE_MESSAGE, headers={"Retry-After": "5"})
+    with pytest.raises(rayacash.APIError) as info:
+        client.reconciliations.create(
+            coelsa_id=reconciliations.COELSA_ID,
+            options={"api_key": OTHER_KEY, "timeout": 10, "max_network_retries": 0},
+        )
+    assert info.value.code == "BANK_UNAVAILABLE"
+    assert api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    assert api.last.extensions["timeout"]["read"] == 10.0
+    assert len(api.requests) == 1
+    assert sleeps == []
+
+
+def test_reconciliations_are_not_available_in_the_sandbox(api: MockAPI, call: Caller) -> None:
+    # Una clave de prueba llega a la API, que responde 403: la conciliación solo lee transferencias
+    # reales (se prueba con la clave real).
+    client = api.client(SANDBOX_KEY)
+    api.add_error(403, "SANDBOX_NOT_SUPPORTED", SANDBOX_NOT_SUPPORTED_MESSAGE)
+    with pytest.raises(rayacash.PermissionDeniedError) as info:
+        call(client.reconciliations, "create", coelsa_id=reconciliations.COELSA_ID)
+    assert info.value.code == "SANDBOX_NOT_SUPPORTED"
+    assert api.last.headers["authorization"] == f"Bearer {SANDBOX_KEY}"
+    assert len(api.requests) == 1
+
+
+def test_reconciliation_without_object_is_a_reconciliation(
+    client: rayacash.RayaClient, api: MockAPI
+) -> None:
+    # La clase sale de object; sin object, Reconciliation es el respaldo (como en los otros SDKs).
+    body = {
+        key: value for key, value in reconciliations.RECEIVED_PAYMENT.items() if key != "object"
+    }
+    api.add(200, body)
+    reconciliation = client.reconciliations.create(coelsa_id=reconciliations.COELSA_ID)
+    assert type(reconciliation) is rayacash.Reconciliation
+    assert type(reconciliation.transfer) is rayacash.Reconciliation.Transfer
+    assert reconciliation.to_dict() == body
+
+
+def test_reconciliation_never_logs_the_coelsa_id_or_who_transferred(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # El COELSA ID viaja solo en el body y el SDK nunca loguea bodies: ni en debug ni en los
+    # reintentos. Tampoco lo que responde (payer_name).
+    monkeypatch.setattr("rayacash._util.RAYA_LOG", "debug")
+    api.add_error(503, "BANK_UNAVAILABLE", BANK_UNAVAILABLE_MESSAGE, headers={"Retry-After": "5"})
+    api.add(200, reconciliations.RECEIVED_PAYMENT)
+    client.reconciliations.create(coelsa_id=reconciliations.COELSA_ID)
+    err = capsys.readouterr().err
+    assert "path=/v1/reconciliations" in err
+    assert "Reintentando" in err
+    assert reconciliations.COELSA_ID not in err
+    assert "Ejemplo" not in err
+    assert TEST_KEY not in err

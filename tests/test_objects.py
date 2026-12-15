@@ -10,12 +10,14 @@ from typing import Any
 import pytest
 
 import rayacash
+from rayacash import _reconciliation
 from rayacash._object_classes import OBJECT_CLASSES
 from rayacash._raya_object import convert_to_raya_object
 from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
 from tests import fixtures_psp as psp
+from tests import fixtures_reconciliations as reconciliations
 from tests.fixtures import (
     EVENT_PAYMENT_SUCCEEDED,
     PAYMENT_OPEN_PENDING,
@@ -1488,3 +1490,344 @@ def test_event_hydrates_dedicated_account_objects(
     assert hydrated.livemode is True
     assert type(hydrated.data.object) is cls
     assert hydrated.to_dict() == event
+
+
+# --- Conciliación: Reconciliation -----------------------------------------------------------------
+
+# Las 8 claves de una conciliación, en el orden de la API y siempre presentes: sin id (no se guarda
+# nada), así que object va primero.
+RECONCILIATION_KEYS = [
+    "object",
+    "coelsa_id",
+    "status",
+    "destination",
+    "dedicated_account",
+    "transfer",
+    "listed",
+    "returned",
+]
+RECONCILIATION_TRANSFER_KEYS = ["amount", "created_at", "payer_name"]
+RECONCILIATION_RETURNED_KEYS = ["status", "reason", "returned_at"]
+RECONCILIATION_FIXTURES = [
+    *reconciliations.EXAMPLES.values(),
+    reconciliations.RECEIVED_ACCOUNT,
+    reconciliations.NOT_CREDITED_PAYMENT,
+    reconciliations.SUPPORT_DEDICATED_ACCOUNT,
+    reconciliations.LISTED_DEDICATED_ACCOUNT_WITHOUT_OBJECT,
+    reconciliations.LISTED_PAYMENT_FAILED,
+    reconciliations.LISTED_DEDICATED_ACCOUNT_RETURNED,
+    reconciliations.RETURNED_DEDICATED_ACCOUNT,
+    reconciliations.RETURNED_PAYMENT_REVIEW,
+    reconciliations.RETURNED_PAYMENT_CLOSED,
+    reconciliations.RECEIVED_UNREADABLE,
+]
+
+
+def test_reconciliation_is_registered_by_its_object_name() -> None:
+    assert OBJECT_CLASSES["reconciliation"] is rayacash.Reconciliation
+    assert rayacash.Reconciliation.OBJECT_NAME == "reconciliation"
+    assert type(convert_to_raya_object({"object": "reconciliation"})) is rayacash.Reconciliation
+    for object_name in ("reconciliations", "conciliation", "reconciliation.transfer"):
+        assert type(convert_to_raya_object({"object": object_name})) is rayacash.RayaObject
+    # Sus sub-objetos no traen object: son clases anidadas, fuera del registro.
+    assert rayacash.Reconciliation.Transfer not in OBJECT_CLASSES.values()
+    assert rayacash.Reconciliation.Returned not in OBJECT_CLASSES.values()
+
+
+def test_reconciliation_annotates_the_fields_of_the_api_in_order() -> None:
+    assert fields_of(rayacash.Reconciliation) == RECONCILIATION_KEYS
+    assert fields_of(rayacash.Reconciliation.Transfer) == RECONCILIATION_TRANSFER_KEYS
+    assert fields_of(rayacash.Reconciliation.Returned) == RECONCILIATION_RETURNED_KEYS
+    for fixture in RECONCILIATION_FIXTURES:
+        assert list(fixture) == RECONCILIATION_KEYS
+        if fixture["transfer"] is not None:
+            assert list(fixture["transfer"]) == RECONCILIATION_TRANSFER_KEYS
+        if fixture["returned"] is not None:
+            assert list(fixture["returned"]) == RECONCILIATION_RETURNED_KEYS
+
+
+def test_reconciliation_fixtures_are_the_examples_of_the_api() -> None:
+    # Los siete de la referencia, con sus nombres y en su orden.
+    assert list(reconciliations.EXAMPLES) == [
+        "listed_payment",
+        "listed_account",
+        "listed_dedicated_account",
+        "received_payment",
+        "received_dedicated_account",
+        "returned_payment",
+        "not_found",
+    ]
+    # COELSA ID sintéticos: 22 letras (en mayúsculas) y números, nunca solo dígitos. El de la
+    # request de ejemplo es el del pago.
+    for fixture in RECONCILIATION_FIXTURES:
+        assert re.fullmatch(r"[A-Z0-9]{22}", fixture["coelsa_id"])
+        assert not fixture["coelsa_id"].isdigit()
+    assert reconciliations.CREATE_BODY == {"coelsa_id": reconciliations.COELSA_ID}
+    assert reconciliations.LISTED_PAYMENT["coelsa_id"] == reconciliations.COELSA_ID
+    assert reconciliations.RECEIVED_PAYMENT["coelsa_id"] == reconciliations.COELSA_ID
+    # El objeto de cada listed es el ejemplo de la referencia de su recurso (la Transfer, con
+    # taxes, que el SDK todavía no anota).
+    assert reconciliations.LISTED_PAYMENT["listed"] == PAYMENT_SUCCEEDED
+    deposit = reconciliations.LISTED_ACCOUNT["listed"]
+    assert {key: value for key, value in deposit.items() if key != "taxes"} == TRANSFER_INBOUND
+    assert deposit["taxes"] == []
+    assert reconciliations.LISTED_DEDICATED_ACCOUNT["listed"] == dedicated.TRANSFER_RECEIVED
+    # Registrada no quiere decir cobrada: también son listed un pago que falló (transfirieron de
+    # menos) y la transferencia devuelta de Cuentas dedicadas.
+    failed = reconciliations.LISTED_PAYMENT_FAILED["listed"]
+    assert list(failed) == list(PAYMENT_SUCCEEDED)
+    assert {key for key in failed if failed[key] != PAYMENT_SUCCEEDED[key]} == {
+        "status",
+        "amount_received",
+        "failure_code",
+        "paid_at",
+    }
+    assert (failed["status"], failed["failure_code"], failed["paid_at"]) == (
+        "failed",
+        "amount_mismatch",
+        None,
+    )
+    assert failed["amount_received"] < failed["amount"]
+    returned = reconciliations.LISTED_DEDICATED_ACCOUNT_RETURNED["listed"]
+    assert returned == dedicated.TRANSFER_RETURNED
+    assert list(returned) == list(dedicated.TRANSFER_RETURNED)
+    # El COELSA ID es la reference de la Transfer y de la DedicatedAccountTransfer.
+    for fixture in (
+        reconciliations.LISTED_ACCOUNT,
+        reconciliations.LISTED_DEDICATED_ACCOUNT,
+        reconciliations.LISTED_DEDICATED_ACCOUNT_RETURNED,
+    ):
+        assert fixture["listed"]["reference"] == fixture["coelsa_id"]
+    # review y closed: la misma transferencia, sin returned_at (va solo con returned).
+    for fixture in (
+        reconciliations.RETURNED_PAYMENT_REVIEW,
+        reconciliations.RETURNED_PAYMENT_CLOSED,
+    ):
+        assert {**fixture, "returned": reconciliations.RETURNED_PAYMENT["returned"]} == (
+            reconciliations.RETURNED_PAYMENT
+        )
+        assert fixture["returned"]["returned_at"] is None
+    assert [
+        fixture["returned"]["status"]
+        for fixture in (
+            reconciliations.RETURNED_DEDICATED_ACCOUNT,
+            reconciliations.RETURNED_PAYMENT,
+            reconciliations.RETURNED_PAYMENT_REVIEW,
+            reconciliations.RETURNED_PAYMENT_CLOSED,
+        )
+    ] == ["returning", "returned", "review", "closed"]
+    # Quien transfirió es el de los ejemplos de sus recursos, por el mismo monto.
+    payment_transfer = reconciliations.RECEIVED_PAYMENT["transfer"]
+    assert payment_transfer["payer_name"] == PAYMENT_SUCCEEDED["payer"]["name"]
+    assert payment_transfer["amount"] == PAYMENT_SUCCEEDED["amount"]
+    dedicated_transfer = reconciliations.RECEIVED_DEDICATED_ACCOUNT["transfer"]
+    assert dedicated_transfer["payer_name"] == dedicated.TRANSFER_RECEIVED["payer"]["name"]
+    assert dedicated_transfer["amount"] == dedicated.ACCOUNT_ACTIVE["amount"]
+    iso_utc = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
+    for fixture in RECONCILIATION_FIXTURES:
+        status = fixture["status"]
+        # dedicated_account: el CVU de la cuenta dedicada, en cualquier status; si no, None.
+        if fixture["destination"] == "dedicated_account":
+            assert fixture["dedicated_account"] == dedicated.CVU
+        else:
+            assert fixture["dedicated_account"] is None
+        # transfer en received, returned, not_credited y support; listed (o None) solo en listed;
+        # returned solo en returned; destination en todos menos not_found.
+        has_transfer = status in ("received", "returned", "not_credited", "support")
+        assert (fixture["transfer"] is not None) == has_transfer, status
+        if status != "listed":
+            assert fixture["listed"] is None
+        assert (fixture["returned"] is not None) == (status == "returned")
+        assert (fixture["destination"] is None) == (status == "not_found")
+        for block, key in (("transfer", "created_at"), ("returned", "returned_at")):
+            value = (fixture[block] or {}).get(key)
+            if value is not None:
+                assert re.fullmatch(iso_utc, value), (block, key)
+    # not_found: todo en None salvo object, coelsa_id y status.
+    not_found: dict[str, Any] = {
+        "object": "reconciliation",
+        "coelsa_id": reconciliations.NOT_FOUND["coelsa_id"],
+        "status": "not_found",
+        **dict.fromkeys(RECONCILIATION_KEYS[3:]),
+    }
+    assert not_found == reconciliations.NOT_FOUND
+
+
+def test_reconciliation_values_stay_as_raw_json_in_their_order() -> None:
+    for fixture in RECONCILIATION_FIXTURES:
+        reconciliation = convert_to_raya_object(fixture)
+        assert type(reconciliation) is rayacash.Reconciliation
+        assert list(reconciliation) == RECONCILIATION_KEYS
+        assert reconciliation.to_dict() == fixture
+        assert json.loads(json.dumps(reconciliation)) == fixture
+        assert json.loads(str(reconciliation)) == fixture
+        # Sin id: el repr muestra el object, y el COELSA ID queda en el JSON.
+        assert repr(reconciliation).startswith("<Reconciliation reconciliation at 0x")
+        assert fixture["coelsa_id"] in repr(reconciliation)
+    # Los montos, como los manda la API: int si son redondos. to_dict() deja dicts comunes.
+    received = convert_to_raya_object(reconciliations.RECEIVED_PAYMENT)
+    assert received.transfer.amount == 15000
+    assert type(received.transfer.amount) is int
+    plain = convert_to_raya_object(reconciliations.LISTED_PAYMENT).to_dict()
+    assert type(plain["listed"]) is dict
+    assert type(plain["listed"]["payer"]) is dict
+
+
+def test_reconciliation_listed_is_the_object_of_the_api() -> None:
+    # listed toma la clase de su object: el mismo objeto que te da la API por otro lado.
+    for fixture, cls in (
+        (reconciliations.LISTED_PAYMENT, rayacash.Payment),
+        (reconciliations.LISTED_ACCOUNT, rayacash.Transfer),
+        (reconciliations.LISTED_DEDICATED_ACCOUNT, rayacash.DedicatedAccountTransfer),
+        (reconciliations.LISTED_PAYMENT_FAILED, rayacash.Payment),
+        (reconciliations.LISTED_DEDICATED_ACCOUNT_RETURNED, rayacash.DedicatedAccountTransfer),
+    ):
+        listed = convert_to_raya_object(fixture).listed
+        assert type(listed) is cls
+        assert listed.to_dict() == fixture["listed"]
+    # Registrada no quiere decir cobrada: el status del objeto dice si suma al saldo.
+    failed = convert_to_raya_object(reconciliations.LISTED_PAYMENT_FAILED).listed
+    assert (failed.status, failed.failure_code) == ("failed", "amount_mismatch")
+    returned = convert_to_raya_object(reconciliations.LISTED_DEDICATED_ACCOUNT_RETURNED).listed
+    assert (returned.status, returned.return_reason) == ("returned", "amount_mismatch")
+    payment = convert_to_raya_object(reconciliations.LISTED_PAYMENT).listed
+    assert type(payment.payer) is rayacash.Payment.Payer
+    assert payment.payer.name == "María Ejemplo"
+    assert type(payment.metadata) is dict
+    deposit = convert_to_raya_object(reconciliations.LISTED_ACCOUNT).listed
+    assert type(deposit.counterparty) is rayacash.Transfer.Counterparty
+    assert deposit.reference == reconciliations.LISTED_ACCOUNT["coelsa_id"]
+    assert deposit["taxes"] == []  # un campo que el SDK no anota llega igual
+    transfer = convert_to_raya_object(reconciliations.LISTED_DEDICATED_ACCOUNT).listed
+    assert type(transfer.payer) is rayacash.DedicatedAccountTransfer.Payer
+    assert (transfer.id, transfer.dedicated_account) == (dedicated.RECEIVED_ID, dedicated.CVU)
+    # Sin un objeto de la API, listed es None también en listed (con el CVU de la cuenta igual).
+    without = convert_to_raya_object(reconciliations.LISTED_DEDICATED_ACCOUNT_WITHOUT_OBJECT)
+    assert (without.status, without.listed, without.dedicated_account) == (
+        "listed",
+        None,
+        dedicated.CVU,
+    )
+    # La Transfer de listed es la de la API (en _reconciliation, _Transfer); la de transfer es otra
+    # clase, anidada (sin id ni object).
+    assert vars(_reconciliation)["_Transfer"] is rayacash.Transfer
+    assert rayacash.Reconciliation.Transfer.__qualname__ == "Reconciliation.Transfer"
+    assert not issubclass(rayacash.Reconciliation.Transfer, rayacash.Transfer)
+
+
+def test_reconciliation_nested_objects() -> None:
+    received = convert_to_raya_object(reconciliations.RECEIVED_DEDICATED_ACCOUNT)
+    assert type(received.transfer) is rayacash.Reconciliation.Transfer
+    assert (
+        received.transfer.amount,
+        received.transfer.created_at,
+        received.transfer.payer_name,
+    ) == (45000, "2026-10-24T16:03:27Z", "Juan Ejemplo")
+    assert (received.destination, received.dedicated_account) == (
+        "dedicated_account",
+        dedicated.CVU,
+    )
+    assert (received.listed, received.returned) == (None, None)
+    returned = convert_to_raya_object(reconciliations.RETURNED_PAYMENT)
+    assert type(returned.returned) is rayacash.Reconciliation.Returned
+    assert (
+        returned.returned.status,
+        returned.returned.reason,
+        returned.returned.returned_at,
+    ) == ("returned", "expired_unpaid", "2026-10-25T15:40:03Z")
+    assert type(returned.transfer) is rayacash.Reconciliation.Transfer
+    # Desde una cuenta dedicada, sin motivo; mientras se devuelve, sin returned_at.
+    returning = convert_to_raya_object(reconciliations.RETURNED_DEDICATED_ACCOUNT)
+    assert (
+        returning.returned.status,
+        returning.returned.reason,
+        returning.returned.returned_at,
+    ) == ("returning", None, None)
+    # Lo que no pudimos leer de la red de transferencias viene en None.
+    unreadable = convert_to_raya_object(reconciliations.RECEIVED_UNREADABLE).transfer
+    assert (unreadable.amount, unreadable.created_at, unreadable.payer_name) == (None, None, None)
+    # not_found: el mismo objeto, con todo en None.
+    not_found = convert_to_raya_object(reconciliations.NOT_FOUND)
+    assert type(not_found) is rayacash.Reconciliation
+    assert not_found.status == "not_found"
+    assert [not_found[key] for key in RECONCILIATION_KEYS[3:]] == [None] * 5
+
+
+def test_reconciliation_status_and_destination_are_open_strings() -> None:
+    # status, destination, returned.status y returned.reason están anotados como str: con un
+    # Literal cerrado, mypy --strict no dejaría comparar con un valor nuevo. Por eso no se exporta
+    # ningún Literal de la conciliación.
+    annotations = vars(rayacash.Reconciliation)["__annotations__"]
+    assert annotations["status"] == "str"
+    assert annotations["destination"] == "str | None"
+    assert annotations["dedicated_account"] == "str | None"
+    assert annotations["transfer"] == "Transfer | None"  # la anidada
+    assert annotations["listed"] == "Payment | _Transfer | DedicatedAccountTransfer | None"
+    returned = vars(rayacash.Reconciliation.Returned)["__annotations__"]
+    assert (returned["status"], returned["reason"]) == ("str", "str | None")
+    for name in (
+        "ReconciliationStatus",
+        "ReconciliationDestination",
+        "ReconciliationReturnedStatus",
+        "ReconciliationReturnedReason",
+    ):
+        assert not hasattr(rayacash, name)
+        assert name not in rayacash.__all__
+
+
+def test_reconciliation_unknown_fields_and_values_pass() -> None:
+    # Los estados, los destinos y los motivos pueden sumar valores: llegan tal cual, como un campo
+    # nuevo. Un listed con un object que el SDK no conoce queda como RayaObject.
+    data = {
+        **reconciliations.RECEIVED_PAYMENT,
+        "status": "on_hold",
+        "destination": "otro_destino",
+        "nuevo_campo": {"a": 1},
+    }
+    reconciliation = convert_to_raya_object(data)
+    assert (reconciliation.status, reconciliation.destination) == ("on_hold", "otro_destino")
+    assert reconciliation["nuevo_campo"] == {"a": 1}
+    assert reconciliation.to_dict() == data
+    returned_data = {
+        **reconciliations.RETURNED_PAYMENT,
+        "returned": {
+            "status": "nuevo_estado",
+            "reason": "nuevo_motivo",
+            "returned_at": None,
+            "nuevo_campo": 1,
+        },
+    }
+    returned = convert_to_raya_object(returned_data)
+    assert (returned.returned.status, returned.returned.reason) == ("nuevo_estado", "nuevo_motivo")
+    assert returned.to_dict() == returned_data
+    unknown = {**reconciliations.LISTED_PAYMENT, "listed": {"id": "x", "object": "otro_objeto"}}
+    assert type(convert_to_raya_object(unknown).listed) is rayacash.RayaObject
+
+
+def test_reconciliation_create_is_a_method_and_not_a_field() -> None:
+    # create y create_async son classmethods (el estilo global): un campo con ese nombre se lee con
+    # [].
+    reconciliation = convert_to_raya_object({**reconciliations.NOT_FOUND, "create": "valor"})
+    assert callable(reconciliation.create)
+    assert reconciliation["create"] == "valor"
+    for method in ("create", "create_async"):
+        assert method not in fields_of(rayacash.Reconciliation)
+
+
+def test_reconciliation_pickle_copy_and_deepcopy() -> None:
+    reconciliation = convert_to_raya_object(reconciliations.LISTED_PAYMENT)
+    restored = pickle.loads(pickle.dumps(reconciliation))
+    assert type(restored) is rayacash.Reconciliation
+    assert restored == reconciliation
+    assert restored._requestor is None
+    assert type(restored.listed) is rayacash.Payment
+    assert type(restored.listed.payer) is rayacash.Payment.Payer
+    returned = pickle.loads(pickle.dumps(convert_to_raya_object(reconciliations.RETURNED_PAYMENT)))
+    assert type(returned.transfer) is rayacash.Reconciliation.Transfer
+    assert type(returned.returned) is rayacash.Reconciliation.Returned
+    deep = copy.deepcopy(reconciliation)
+    assert type(deep) is rayacash.Reconciliation
+    assert type(deep.listed) is rayacash.Payment
+    deep["listed"]["metadata"]["cliente_id"] = "otro"
+    assert reconciliation.listed.metadata == {"cliente_id": "8812"}
+    assert type(copy.copy(reconciliation)) is rayacash.Reconciliation

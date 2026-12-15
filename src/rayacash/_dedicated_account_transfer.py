@@ -1,4 +1,5 @@
-"""Las transferencias a una cuenta dedicada (``dedicated_account.transfer``), solo en eventos."""
+"""Las transferencias a una cuenta dedicada (``dedicated_account.transfer``): en los eventos y en
+el ``listed`` de una conciliación."""
 
 from __future__ import annotations
 
@@ -14,12 +15,14 @@ class DedicatedAccountTransfer(RayaObject):
 
     ``received`` si la aceptamos: se sumó a tu saldo como un cobro y te avisamos con el webhook
     ``dedicated_account.transfer_received``. ``returned`` si se la devolvimos a quien la hizo:
-    webhook ``dedicated_account.transfer_returned``, con el motivo en ``return_reason``. Solo
-    llega en los eventos: la API no tiene un endpoint para leerla ni un listado, así que los
-    webhooks son el registro de lo que aceptamos y devolvemos. Un evento puede llegar más de una
-    vez: deduplicá la transferencia por su ``id`` (``dat_…``). Si alguien te dice que transfirió
-    a una cuenta dedicada y no tenés su evento, escribinos a soporte@raya.cash con el CVU, la
-    fecha y el monto.
+    webhook ``dedicated_account.transfer_returned``, con el motivo en ``return_reason``. Llega en
+    los eventos y en el ``listed`` de una conciliación (``client.reconciliations.create``, con su
+    COELSA ID, que es su ``reference``): la API no tiene un endpoint para leerla por su ``id`` ni
+    un listado, así que los webhooks son el registro de lo que aceptamos y devolvemos. Un evento
+    puede llegar más de una vez: deduplicá la transferencia por su ``id`` (``dat_…``). Si alguien
+    te dice que transfirió a una cuenta dedicada, consultala con ``client.reconciliations.create``
+    (ahí está qué quiere decir cada resultado). Si no tenés su COELSA ID y no tenés su evento,
+    escribinos a soporte@raya.cash con el CVU, la fecha y el monto.
     """
 
     OBJECT_NAME = "dedicated_account.transfer"

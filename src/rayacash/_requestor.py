@@ -294,9 +294,10 @@ class APIRequestor:
         ahí; el code se canjea una sola vez).
 
         ``idempotent=False`` es para el helper del sandbox,
-        ``POST /v1/test/payments/:id/simulate_transfer``: lleva ``Authorization``, pero no le
-        generamos ``Idempotency-Key`` porque el servidor no la usa ahí (simular dos veces el mismo
-        pago responde 409 ``PAYMENT_NOT_PENDING``)."""
+        ``POST /v1/test/payments/:id/simulate_transfer``, y para la conciliación,
+        ``POST /v1/reconciliations``: llevan ``Authorization``, pero no les generamos
+        ``Idempotency-Key`` porque el servidor no la usa ahí (simular dos veces el mismo pago
+        responde 409 ``PAYMENT_NOT_PENDING``, y una conciliación solo consulta)."""
         opts = validate_options(options)
         method = method.upper()
         if method not in ("GET", "POST"):

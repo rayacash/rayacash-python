@@ -1,6 +1,6 @@
 # rayacash
 
-El SDK oficial de Python para la [API de Raya Cash](https://raya.cash/api). Te deja cobrar por transferencia con un CVU exclusivo por pago (también a nombre de las empresas que son tus clientes: [Merchants](#merchants)) o con un CVU fijo para cada cliente que te paga ([Cuentas dedicadas](#cuentas-dedicadas)), mandar plata a cualquier CBU, CVU o alias, consultar tu saldo, conciliar tus depósitos y verificar los webhooks, con reintentos seguros e idempotencia incluidos. Y si construís una plataforma, cobrar a nombre de otras cuentas de Raya con tu comisión y enviarles dinero a tus vendedores ([Raya Connect](#raya-connect)). También, verificar la identidad de tus clientes con su DNI y una prueba de vida ([Identidad](#identidad)), darles cuentas con CVU a su nombre ([Raya PSP](#raya-psp)) y emitirles facturas electrónicas de ARCA ([Facturador](#facturador)).
+El SDK oficial de Python para la [API de Raya Cash](https://raya.cash/api). Te deja cobrar por transferencia con un CVU exclusivo por pago (también a nombre de las empresas que son tus clientes: [Merchants](#merchants)) o con un CVU fijo para cada cliente que te paga ([Cuentas dedicadas](#cuentas-dedicadas)), mandar plata a cualquier CBU, CVU o alias, consultar tu saldo, conciliar tus depósitos (y saber dónde está una transferencia que te hicieron, por su COELSA ID: [Conciliación](#conciliación)) y verificar los webhooks, con reintentos seguros e idempotencia incluidos. Y si construís una plataforma, cobrar a nombre de otras cuentas de Raya con tu comisión y enviarles dinero a tus vendedores ([Raya Connect](#raya-connect)). También, verificar la identidad de tus clientes con su DNI y una prueba de vida ([Identidad](#identidad)), darles cuentas con CVU a su nombre ([Raya PSP](#raya-psp)) y emitirles facturas electrónicas de ARCA ([Facturador](#facturador)).
 
 ```python
 import rayacash
@@ -11,7 +11,7 @@ payment = client.payments.create(amount=15000, description="Pedido #1042")
 print(payment.bank_transfer.cvu, payment.checkout_url)
 ```
 
-Versión 1.6.2. Requiere Python 3.9 o más nuevo. Los cambios de cada versión están en [CHANGELOG.md](CHANGELOG.md).
+Versión 1.7.0. Requiere Python 3.9 o más nuevo. Los cambios de cada versión están en [CHANGELOG.md](CHANGELOG.md).
 
 ## Contenido
 
@@ -27,6 +27,7 @@ Versión 1.6.2. Requiere Python 3.9 o más nuevo. Los cambios de cada versión e
 - [Paginación](#paginación)
 - [Merchants](#merchants)
 - [Cuentas dedicadas](#cuentas-dedicadas)
+- [Conciliación](#conciliación)
 - [Raya Connect](#raya-connect)
 - [Identidad](#identidad)
 - [Raya PSP](#raya-psp)
@@ -145,7 +146,7 @@ transfer = rayacash.Transfer.create(
 page = rayacash.Transfer.list(direction="inbound")
 ```
 
-Para las apps, también `rayacash.OAuth.token(...)`, `rayacash.User.retrieve(...)` y `rayacash.ConnectOrder.create/retrieve/refund(...)`, con `rayacash.api_key` igual al `access_token` de la cuenta conectada. `rayacash.ConnectPayout.create/retrieve/list(...)` va con tu clave secreta, igual que `rayacash.Merchant.create/retrieve/list/modify/deactivate/reactivate(...)` ([Merchants](#merchants)), `rayacash.DedicatedAccount.create/retrieve/close(...)` ([Cuentas dedicadas](#cuentas-dedicadas)), `rayacash.IdentityVerification.create/retrieve/list/cancel/files(...)` (Identidad), `rayacash.PspCustomer`, `rayacash.PspTransfer` y `rayacash.PspBalance` ([Raya PSP](#raya-psp)) y `rayacash.Invoice.create/retrieve/list(...)` ([Facturador](#facturador)).
+Para las apps, también `rayacash.OAuth.token(...)`, `rayacash.User.retrieve(...)` y `rayacash.ConnectOrder.create/retrieve/refund(...)`, con `rayacash.api_key` igual al `access_token` de la cuenta conectada. `rayacash.ConnectPayout.create/retrieve/list(...)` va con tu clave secreta, igual que `rayacash.Merchant.create/retrieve/list/modify/deactivate/reactivate(...)` ([Merchants](#merchants)), `rayacash.DedicatedAccount.create/retrieve/close(...)` ([Cuentas dedicadas](#cuentas-dedicadas)), `rayacash.Reconciliation.create(...)` ([Conciliación](#conciliación)), `rayacash.IdentityVerification.create/retrieve/list/cancel/files(...)` (Identidad), `rayacash.PspCustomer`, `rayacash.PspTransfer` y `rayacash.PspBalance` ([Raya PSP](#raya-psp)) y `rayacash.Invoice.create/retrieve/list(...)` ([Facturador](#facturador)).
 
 Los dos estilos usan el mismo núcleo y se comportan igual. Preferí `RayaClient` si tu proceso usa más de una clave (por ejemplo, un `access_token` por cuenta conectada) o si querés configurar cada cliente por separado. `payment.refund()` usa el cliente del que vino el pago: si lo trajiste con un `RayaClient`, usa ese cliente; si no, la configuración global.
 
@@ -222,6 +223,7 @@ Con una `Idempotency-Key` podés reintentar un POST sin miedo a que se haga dos 
 
 - **`transfers.create`, `connect.payouts.create`, `psp.transfers.create` e `invoices.create` exigen `idempotency_key`.** Generá un UUID v4 (`str(uuid.uuid4())`) para cada transferencia, payout o factura, **guardalo con la operación en tu base antes de llamar** y reusalo en cada reintento. Así, si tu proceso se corta después de mandar la request, el reintento no transfiere ni factura dos veces.
 - En `payments.create`, `payments.refund`, las cuatro escrituras de los merchants (`payments.merchants.create`, `update`, `deactivate` y `reactivate`), las dos escrituras de las cuentas dedicadas (`dedicated_accounts.create` y `close`), `identity.verifications.create`, `identity.verifications.cancel`, `psp.customers.create` y las acciones de un cliente de Raya PSP (`block`, `unblock`, `close` y `recreate`) es opcional pero recomendada. Si no la pasás, el SDK genera una que protege solo los reintentos de esa llamada.
+- `reconciliations.create` ([Conciliación](#conciliación)) no lleva `idempotency_key`: solo consulta, así que reintentarla no cambia nada (pasarla, también en `options`, es `TypeError`). Con `oauth.token` y `test_helpers.payments.simulate_transfer`, son los tres POST sin `Idempotency-Key`.
 - El SDK reintenta siempre con la misma clave. La que usó queda en `obj.last_response.idempotency_key` y en `error.idempotency_key`, para que puedas reintentar más tarde.
 - Guardamos cada clave 24 horas, para toda tu cuenta. Usar la misma clave con otros parámetros da `IdempotencyError` con `code == "IDEMPOTENCY_KEY_REUSED"`.
 - Si una transferencia, un payout o una factura terminó `failed` (o una factura, `rejected`), para intentarlo de nuevo usá una clave **nueva**: con la misma te devolvemos la respuesta original.
@@ -509,6 +511,55 @@ Cerrar es definitivo: deja de aceptar, y las transferencias que lleguen después
 - Los errores propios: `DEDICATED_ACCOUNT_NOT_FOUND` (404, `NotFoundError`) y `ALIAS_UNAVAILABLE` (422, `UnprocessableEntityError`, con `error.data["field"] == "alias"`). Sin tu negocio configurado, crear una da `PermissionDeniedError` con `code == "MERCHANT_NOT_CONFIGURED"`. Si tu cuenta todavía no tiene las cuentas dedicadas habilitadas, `create`, `retrieve` y `close` dan `PermissionDeniedError` con `code == "API_NOT_ENABLED"`: escribinos a soporte@raya.cash. Todavía no está disponible en el [sandbox](#sandbox): una clave de prueba da `PermissionDeniedError` con `code == "SANDBOX_NOT_SUPPORTED"`.
 
 Hay un ejemplo completo en [`examples/cuentas_dedicadas.py`](examples/cuentas_dedicadas.py).
+
+## Conciliación
+
+Si alguien te dice que te transfirió y no tenés el webhook, consultá la transferencia por su **COELSA ID**: te decimos si ya la registramos, si la recibimos y el aviso está por llegar, si llegó pero no suma a tu saldo o qué hacer. Sirve para las transferencias a tu CVU, a tus pagos (de la API, de un link de pago, de Raya.js o de Raya Connect a tu nombre) y a tus [cuentas dedicadas](#cuentas-dedicadas). No sirve para las transferencias a los CVUs de tus clientes de Raya PSP ni para los pagos que tu app de Raya Connect cobra para tus cuentas conectadas: esas responden `not_found`. La excepción es una transferencia a un cliente de Raya PSP que ya registramos: responde `listed`, con `destination` en `account` y `listed` en `None`. **Es solo una consulta: no acredita ni devuelve nada.** Va con tu clave secreta. `client.reconciliations` existe desde la 1.7.0. La referencia completa de la API está en https://raya.cash/api/reconciliations.
+
+El COELSA ID está en el comprobante de la transferencia; en algunos bancos figura como «Código de identificación». Tiene 22 letras y números, y es el mismo identificador que la `reference` de una `Transfer` o de una `DedicatedAccountTransfer`. Mandalo tal como te lo pasaron: los espacios y las minúsculas los sacamos nosotros.
+
+```python
+import rayacash
+
+client = rayacash.RayaClient()  # con tu clave secreta, de RAYA_SECRET_KEY
+
+reconciliation = client.reconciliations.create(coelsa_id="M8R2T5W1Z4C7F0H3K6N9PQ")
+print(reconciliation.status, reconciliation.destination)  # listed payment
+if isinstance(reconciliation.listed, rayacash.Payment):
+    payment = reconciliation.listed  # el mismo Payment que te da payments.retrieve
+    print(payment.id, payment.status)  # c2a7e5d1-… succeeded
+```
+
+La respuesta es siempre una `Reconciliation`, también si no la encontramos. Lo que pasó está en `status`:
+
+| `status` | Qué quiere decir | Qué hacer |
+|---|---|---|
+| `listed` | Ya la registramos: está en tus movimientos, en el objeto de `listed`. | Mirá el `status` de ese objeto: entregá solo con un pago `succeeded`, una transferencia `completed` o una transferencia de cuenta dedicada `received` (un pago `failed` o `refunded`, o una transferencia `returned`, no suman a tu saldo). Si `listed` es `None`, no la des por cobrada: mirala en Transacciones, en el dashboard. |
+| `received` | La recibimos y el aviso de la red de transferencias está por llegar. | No entregues nada todavía: esperá el webhook (abajo) o consultá de nuevo en un rato. |
+| `returned` | Llegó, pero ningún pago la tomó y no suma a tu saldo. Normalmente se la devolvemos automáticamente a quien la hizo: `returned` dice en qué está. | No entregues nada. Con `returning` o `returned`, si quien te pagó todavía te debe, pedile que vuelva a pagar; con `review` o `closed`, escribinos a soporte@raya.cash con el comprobante. |
+| `not_credited` | Es para tu cuenta, pero no figura como acreditada: por eso no llegó. | Si a quien la envió le figura como hecha, que lo consulte con su banco o billetera. |
+| `support` | Es para tu cuenta, pero no la podemos resolver sola. | Escribinos a soporte@raya.cash con el comprobante. |
+| `not_found` | No hay una transferencia a tu cuenta con ese COELSA ID. | Revisá que esté bien escrito. Si la hicieron hace unos minutos, probá de nuevo en un rato. |
+
+- **`destination`** dice a dónde fue. `account` es tu CVU: un depósito en tu cuenta (o, ya registrada, una transferencia al CVU de un cliente tuyo de Raya PSP). `payment` es el CVU de un pago tuyo: de la API, de un link de pago, de Raya.js o de Raya Connect a tu nombre. `dedicated_account` es una de tus cuentas dedicadas, con su CVU en `dedicated_account`. Es `None` solo en `not_found`.
+- **`listed`** (solo en `listed`) es el objeto de la API donde ya está registrada, con la clase que le toca por su `object`: un `Payment` (como el de `payments.retrieve`), una `Transfer` (un depósito a tu CVU, como el de `transfers.retrieve`) o una `DedicatedAccountTransfer` (como la de sus eventos). Antes de entregar, mirá su `status` (la tabla de arriba dice con cuál). Puede ser `None` aunque esté registrada: lo que no tiene un objeto en esta API (por ejemplo, un pago de la integración anterior, o una transferencia a una cuenta dedicada que no aceptamos y todavía estamos devolviendo).
+- **`transfer`** (en `received`, `returned`, `not_credited` y `support`) es lo que informa la red de transferencias: `amount` (en pesos), `created_at` (ISO 8601 en UTC) y `payer_name` (el titular de la cuenta de origen). Cada uno es `None` si no lo pudimos leer.
+- **`returned`** (solo en `returned`) dice en qué está la devolución: `status` es `returning` (se la estamos devolviendo), `returned` (se la devolvimos: `returned_at` dice cuándo), `review` (la estamos revisando antes de devolverla) o `closed` (no la devolvemos automáticamente: si tenés dudas, escribinos a soporte@raya.cash); `reason`, por qué no se acreditó: `no_payment` (el CVU no esperaba ningún pago), `expired_unpaid` (llegó después del vencimiento del pago), `canceled`, `paid`, `failed` o `refunded` (llegó cuando el pago ya estaba cancelado, pagado, fallido o reembolsado), o `None` (siempre en una cuenta dedicada).
+- **Después de un `received`**, cuando llega el aviso te avisamos con el webhook de siempre: `transfer.received` en tu CVU, `payment.succeeded` (o `payment.failed`, si transfirieron de menos) en un pago y `dedicated_account.transfer_received` (o `dedicated_account.transfer_returned`, si no la aceptamos) en una cuenta dedicada. Si el pago ya no la toma (por ejemplo, porque venció), no hay evento: la conciliación pasa a decir `returned`. Si pasaron más de 24 h desde la transferencia y el aviso no llegó, ya no sale `received` sino `support`.
+- **`not_found` no es un error:** responde `200`, como los demás. No distinguimos una transferencia que no existe de una que no es tuya, así que nunca te dice nada de las ajenas. Una que salió de tu cuenta también da `not_found`: la conciliación es para las que te hicieron.
+- `status`, `destination`, `returned.status` y `returned.reason` son strings abiertos, anotados como `str`: pueden sumarse valores, así que tu código tiene que tolerar uno que no conoce.
+
+| Método | Endpoint |
+|---|---|
+| `client.reconciliations.create(*, coelsa_id, options=None)` | `POST /v1/reconciliations` |
+
+- Tiene su `*_async`. En el estilo global, `rayacash.Reconciliation.create(...)`.
+- No lleva `idempotency_key`: solo consulta, así que reintentarla no cambia nada (pasarla, también en `options`, es `TypeError`, sin mandar nada).
+- Antes de mandar, el SDK solo mira que `coelsa_id` sea un `str`; si no, `TypeError` sin mandar nada. El formato lo responde la API: `InvalidRequestError` con `code == "PARAMETER_INVALID"` y `error.param == "coelsa_id"`, con uno de estos mensajes: «coelsa_id tiene que tener 22 letras y números.», «coelsa_id tiene que tener 22 letras y números: eso parece un CBU, un CVU o un número de operación.» o «coelsa_id es de una transferencia simulada en un sandbox, no de una transferencia real.».
+- Si no pudimos consultar la transferencia, `APIError` con `code == "BANK_UNAVAILABLE"` (o `TEMPORARILY_UNAVAILABLE`) y un `error.retry_after` corto: el SDK reintenta solo y, si sigue, levanta el error; probá de nuevo en unos minutos. Muchas consultas seguidas dan `RateLimitError` con `error.retry_after`.
+- No está disponible en el [sandbox](#sandbox): una clave de prueba da `PermissionDeniedError` con `code == "SANDBOX_NOT_SUPPORTED"`. Como solo consulta, probala con la clave secreta de tu cuenta (`raya_sk_live_…`).
+
+Hay un ejemplo completo en [`examples/conciliar_una_transferencia.py`](examples/conciliar_una_transferencia.py).
 
 ## Raya Connect
 
@@ -1214,7 +1265,7 @@ print(simulated.status)  # succeeded: 44500 al saldo de prueba del usuario y 500
 | `client.test_helpers.payments.simulate_transfer(payment_id, *, amount=None, options=None)` | `POST /v1/test/payments/:id/simulate_transfer` |
 
 - Tiene su `*_async`. En el estilo global, `rayacash.Payment.simulate_transfer(...)`, con `rayacash.api_key` igual a la clave secreta de prueba. `client.test_helpers` existe desde la 1.2.0.
-- **Todavía no está disponible en el sandbox:** las transferencias (`client.transfers`), los payouts (`client.connect.payouts`), Identidad (`client.identity`), Raya PSP (`client.psp`), el Facturador (`client.invoices`) y las cuentas dedicadas (`client.dedicated_accounts`) responden `PermissionDeniedError` con `code == "SANDBOX_NOT_SUPPORTED"`. Tampoco Raya.js con la clave pública de prueba, los links de pago ni la configuración del negocio.
+- **Todavía no está disponible en el sandbox:** las transferencias (`client.transfers`), los payouts (`client.connect.payouts`), Identidad (`client.identity`), Raya PSP (`client.psp`), el Facturador (`client.invoices`), las cuentas dedicadas (`client.dedicated_accounts`) y la conciliación (`client.reconciliations`) responden `PermissionDeniedError` con `code == "SANDBOX_NOT_SUPPORTED"`. Tampoco Raya.js con la clave pública de prueba, los links de pago ni la configuración del negocio.
 - **Al pasar a producción:** usá tu clave real (`raya_sk_live_…`) con tu negocio configurado (ver [Antes de empezar](#antes-de-empezar)) y sacá las llamadas a `client.test_helpers`, que con una clave real responden `SANDBOX_ONLY`. Los destinos de webhooks y las apps del sandbox no pasan a tu cuenta real: creá los tuyos ahí (en `RAYA_WEBHOOK_SECRET`, el secreto del destino de tu cuenta real). Tus merchants tampoco: crealos de nuevo con la clave real, porque los `mch_…` del sandbox no existen en tu cuenta real (`NotFoundError` con `code == "MERCHANT_NOT_FOUND"`). En tu cuenta real, lo cobrado se suma al saldo cuando se liquida, un pago de menos se devuelve solo y un reembolso puede dar `INSUFFICIENT_BALANCE`.
 
 ## Tests de tu integración
@@ -1260,7 +1311,7 @@ client = rayacash.RayaClient(
 ```
 
 - **Proxies y certificados:** pasá tus propios `httpx.Client` / `httpx.AsyncClient`. httpx también respeta `HTTPS_PROXY`.
-- **`app_info`:** identifica tu plugin en el `User-Agent` (`rayacash-python/1.6.2 … mi-plugin/1.2.0`), que ves en [Developers › Logs](https://raya.cash/dashboard/developers/logs). En el estilo global: `rayacash.set_app_info("mi-plugin", version="1.2.0")`.
+- **`app_info`:** identifica tu plugin en el `User-Agent` (`rayacash-python/1.7.0 … mi-plugin/1.2.0`), que ves en [Developers › Logs](https://raya.cash/dashboard/developers/logs). En el estilo global: `rayacash.set_app_info("mi-plugin", version="1.2.0")`.
 - **Logging:** el SDK usa el logger `rayacash`. Con `RAYA_LOG=info` (o `rayacash.log = "info"`) ves cada request, su status, su `request_id` y los reintentos en stderr; con `debug`, también la query y la idempotency key. Vale para todo el proceso, también para cada `RayaClient`. Nunca logueamos la clave ni los bodies.
 - **Cerrar:** `client.close()` / `await client.aclose()`, o usá `with` / `async with`.
 - **Endpoints nuevos:** si la API suma un endpoint antes que el SDK, usá `client.raw_request("get", "/v1/…", params=…, body=…)`: tiene la misma autenticación, reintentos y errores. La query va en `params`, nunca en la ruta.
@@ -1275,6 +1326,7 @@ client = rayacash.RayaClient(
 - **El DNI de quien te compra también es un dato personal:** mandalo solo para facturarle y no lo loguees. El certificado y la clave privada de ARCA del Facturador los cargás solo en Negocios › Facturador: nunca van en tu código, en tu repositorio ni en una request a la API.
 - **El CUIL o CUIT de tus merchants también puede ser un dato personal** (el de una persona): mandalo solo para darlos de alta y no lo loguees (`print(merchant)` lo muestra).
 - **Los datos de quien le transfiere a una de tus cuentas dedicadas también son datos personales:** el `payer` de los eventos `dedicated_account.transfer_*` (su nombre, su CUIL o CUIT y su cuenta). No los loguees (`print(transfer)` los muestra).
+- **El nombre de quien te transfirió también es un dato personal:** el `transfer.payer_name` de una [conciliación](#conciliación), y los datos de quien pagó o transfirió en su `listed`. No los loguees (`print(reconciliation)` los muestra).
 - Si la clave se filtró, rotala en Developers › API Keys con vencimiento «Ahora»: la anterior deja de funcionar al instante.
 - Podés **restringir** la clave secreta, al crearla o al rotarla en Developers › API Keys: que solo funcione desde las IPs de tus servidores (IPv4 e IPv6, sueltas o en rangos; si tu servidor tiene IPv6, cargá también esa) y que solo transfiera a cuentas del mismo titular. Desde otra IP, cualquier llamada da `PermissionDeniedError` con `code == "API_KEY_IP_NOT_ALLOWED"` (la IP que vimos, en `error.data["ip"]`; `error.data` es `None` si no pudimos determinarla); una transferencia o un payout a otro titular, `PermissionDeniedError` con `code == "API_KEY_DESTINATION_NOT_ALLOWED"`. Aparte de la clave, Raya puede configurar tu cuenta para que solo transfiera a cuentas del mismo titular: ahí una transferencia o un payout a otro titular da `PermissionDeniedError` con `code == "ACCOUNT_DESTINATION_NOT_ALLOWED"`, con cualquier clave (rotarla no lo cambia). Las claves de prueba nunca son restringidas. No cargues la IP de una VPN ni de un servicio que la comparte con otros usuarios (por ejemplo, WARP o Zero Trust de Cloudflare sin una IP de salida dedicada): si la clave se filtra, cualquiera que salga por esa IP podría usarla. Ver [Claves restringidas](https://raya.cash/api/authentication/restricted-keys).
 - Las requests que hacés con la clave secreta quedan 30 días en [Developers › Logs](https://raya.cash/dashboard/developers/logs).
