@@ -21,6 +21,7 @@ from rayacash._oauth_service import OAuthService
 from rayacash._payment_service import PaymentService
 from rayacash._psp_service import PspService
 from rayacash._raya_object import RayaObject
+from rayacash._reconciliation_service import ReconciliationService
 from rayacash._request_options import RequestOptions, validate_options
 from rayacash._requestor import (
     DEFAULT_API_BASE,
@@ -101,6 +102,10 @@ class RayaClient:
     aceptamos o devolvemos, también con tu clave secreta. ``client.dedicated_accounts.close(cvu)``
     cierra una cuenta dedicada; ``client.close()`` cierra las conexiones del cliente.
 
+    Para saber dónde está una transferencia que te hicieron, por su COELSA ID (Conciliación),
+    ``client.reconciliations.create(coelsa_id=...)``, también con tu clave secreta: es solo una
+    consulta, no acredita ni devuelve nada.
+
     Para verificar la identidad de tus clientes (Identidad), ``client.identity.verifications``, con
     tu clave secreta.
 
@@ -134,6 +139,7 @@ class RayaClient:
     transfers: TransferService
     payments: PaymentService
     dedicated_accounts: DedicatedAccountService
+    reconciliations: ReconciliationService
     oauth: OAuthService
     users: UserService
     connect: ConnectService
@@ -179,6 +185,7 @@ class RayaClient:
         self.transfers = TransferService(self._requestor)
         self.payments = PaymentService(self._requestor)
         self.dedicated_accounts = DedicatedAccountService(self._requestor)
+        self.reconciliations = ReconciliationService(self._requestor)
         self.oauth = OAuthService(self._requestor)
         self.users = UserService(self._requestor)
         self.connect = ConnectService(self._requestor)
