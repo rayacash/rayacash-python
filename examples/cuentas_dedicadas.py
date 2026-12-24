@@ -3,8 +3,10 @@
 Si tu cuenta todavía no tiene las cuentas dedicadas habilitadas, la API responde 403
 API_NOT_ENABLED: escribinos a soporte@raya.cash. Van con tu clave secreta y todavía no están
 disponibles en un sandbox (SANDBOX_NOT_SUPPORTED).
-ATENCIÓN: crea un CVU real. «crear» da de alta un CVU nuevo que recibe transferencias de verdad
-hasta que lo cerrás, y «cerrar» es definitivo: ese CVU y su alias no se vuelven a usar.
+ATENCIÓN: crea un CVU real. «crear» da de alta un CVU que recibe transferencias de verdad hasta
+que cerrás la cuenta, y «cerrar» es definitivo. El CVU y su alias no se reusan, salvo que tu
+negocio tenga vencimiento: después de expires_at pueden pasar a otra cuenta tuya, así que no
+cierres por su CVU una que ya venció (cerrarías la que hoy lo tiene).
 
 Con RAYA_SECRET_KEY=raya_sk_live_… en el entorno:
 
@@ -29,7 +31,7 @@ def create(
     alias: str | None = None,
 ) -> None:
     # En tu sistema: generá la clave, guardala con tu cliente ANTES de llamar y reusala si
-    # reintentás. Damos de alta un CVU nuevo: puede tardar hasta ~45 s.
+    # reintentás. Damos de alta el CVU: puede tardar hasta ~45 s.
     key = str(uuid.uuid4())
     try:
         account = client.dedicated_accounts.create(

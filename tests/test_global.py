@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -15,6 +16,7 @@ from rayacash._requestor import HTTPClientManager
 from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
+from tests import fixtures_payment_links as links
 from tests import fixtures_psp as psp
 from tests import fixtures_reconciliations as reconciliations
 from tests.fixtures import (
@@ -1066,6 +1068,358 @@ def test_merchant_without_any_key(api: MockAPI, call: Caller) -> None:
     ):
         with pytest.raises(rayacash.AuthenticationError) as info:
             call(rayacash.Merchant, method, *args, **kwargs)
+        assert info.value.code == "API_KEY_MISSING"
+    assert api.requests == []
+
+
+# --- Links de pago: rayacash.Product y rayacash.PaymentLink, con la clave secreta ---------------
+
+PRODUCT_PATH = f"/v1/products/{links.PRODUCT_ID}"
+PAYMENT_LINK_PATH = f"/v1/payment_links/{links.LINK_ID}"
+
+
+def test_product_endpoints(global_api: MockAPI, call: Caller) -> None:
+    api = global_api
+    api.add(201, links.PRODUCT)
+    product = call(
+        rayacash.Product,
+        "create",
+        image_url="https://tienda.example.com/remera-negra.jpg",
+        description="Algodón peinado, talle único.",
+        unit_price=15000,
+        name="Remera negra",
+        idempotency_key="alta-1",
+    )
+    assert type(product) is rayacash.Product
+    assert (api.last.method, api.last.url.path) == ("POST", "/v1/products")
+    assert api.last.content == (
+        b'{"name":"Remera negra","unit_price":15000,'
+        b'"description":"Algod\\u00f3n peinado, talle \\u00fanico.",'
+        b'"image_url":"https://tienda.example.com/remera-negra.jpg"}'
+    )
+    assert api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+    assert api.last.headers["idempotency-key"] == "alta-1"
+
+    api.add(200, links.PRODUCT_WITH_IMAGE)
+    assert call(rayacash.Product, "retrieve", links.PRODUCT_ID).image_url is not None
+    assert (api.last.method, api.last.url.path) == ("GET", PRODUCT_PATH)
+
+    api.add(200, links.PRODUCT_LIST)
+    page = call(rayacash.Product, "list", status="active", limit=2)
+    assert type(page) is rayacash.ListObject
+    assert [type(item) for item in page] == [rayacash.Product] * 2
+    assert dict(api.last.url.params) == {"status": "active", "limit": "2"}
+
+    # update en la clase es dict.update: el de la API es modify.
+    api.add(200, links.PRODUCT_ARCHIVED)
+    archived = call(
+        rayacash.Product,
+        "modify",
+        links.PRODUCT_ID,
+        status="archived",
+        description="",
+        unit_price=Decimal("15000.50"),
+        idempotency_key="cambio-1",
+    )
+    assert (archived.status, archived.description) == ("archived", None)
+    assert (api.last.method, api.last.url.path) == ("POST", PRODUCT_PATH)
+    assert api.last.content == b'{"unit_price":15000.5,"description":"","status":"archived"}'
+    assert api.last.headers["idempotency-key"] == "cambio-1"
+
+
+def test_payment_link_endpoints(global_api: MockAPI, call: Caller) -> None:
+    api = global_api
+    api.add(201, links.PAYMENT_LINK_ORDER)
+    link = call(
+        rayacash.PaymentLink,
+        "create",
+        items=[{"name": "Pedido 1042", "unit_price": "48500.50"}],
+        max_quantity=1,
+        max_payments=1,
+        collect={"email": True},
+        after_payment={"type": "redirect", "url": "https://tienda.example.com/pedidos/1042"},
+        idempotency_key="pedido-1042",
+    )
+    assert type(link) is rayacash.PaymentLink
+    assert (api.last.method, api.last.url.path) == ("POST", "/v1/payment_links")
+    assert api.last.content == (
+        b'{"items":[{"name":"Pedido 1042","unit_price":48500.5}],"max_quantity":1,'
+        b'"max_payments":1,"collect":{"email":true},'
+        b'"after_payment":{"type":"redirect","url":"https://tienda.example.com/pedidos/1042"}}'
+    )
+    assert api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+    assert api.last.headers["idempotency-key"] == "pedido-1042"
+
+    # Los demás parámetros del alta: el título, el monto abierto, la promoción y la suscripción.
+    api.add(201, links.PAYMENT_LINK_SUBSCRIPTION)
+    call(
+        rayacash.PaymentLink,
+        "create",
+        recurring=True,
+        promotion={"buy": 3, "pay": 2},
+        open_amount=False,
+        title="Club de vinos y 1 más",
+        items=[{"product": links.PRODUCT_ID}],
+    )
+    assert api.last.content == (
+        b'{"items":[{"product":"prod_8kJ2mNq4RsTuVwXyZaBcDeFg"}],'
+        b'"title":"Club de vinos y 1 m\\u00e1s","open_amount":false,'
+        b'"promotion":{"buy":3,"pay":2},"recurring":true}'
+    )
+
+    api.add(200, links.PAYMENT_LINK)
+    assert call(rayacash.PaymentLink, "retrieve", links.LINK_ID).status == "active"
+    assert (api.last.method, api.last.url.path) == ("GET", PAYMENT_LINK_PATH)
+
+    api.add(200, links.PAYMENT_LINK_LIST)
+    page = call(rayacash.PaymentLink, "list", status="active", limit=2)
+    assert type(page) is rayacash.ListObject
+    assert [type(item) for item in page] == [rayacash.PaymentLink] * 2
+    assert dict(api.last.url.params) == {"status": "active", "limit": "2"}
+
+    # update en la clase es dict.update: el de la API es modify.
+    api.add(200, links.PAYMENT_LINK)
+    call(
+        rayacash.PaymentLink,
+        "modify",
+        links.LINK_ID,
+        status="active",
+        after_payment={"type": "message", "message": "¡Gracias!"},
+        collect={"dni": True},
+        max_payments="",
+        max_quantity=3,
+        title="Remera negra",
+        idempotency_key="cambio-1",
+    )
+    assert (api.last.method, api.last.url.path) == ("POST", PAYMENT_LINK_PATH)
+    assert api.last.content == (
+        b'{"title":"Remera negra","max_quantity":3,"max_payments":"","collect":{"dni":true},'
+        b'"after_payment":{"type":"message","message":"\\u00a1Gracias!"},"status":"active"}'
+    )
+    assert api.last.headers["idempotency-key"] == "cambio-1"
+
+    api.add(200, links.PAYMENT_LINK_INACTIVE)
+    deleted = call(rayacash.PaymentLink, "delete", links.LINK_ID)
+    assert type(deleted) is rayacash.PaymentLink
+    assert deleted.status == "inactive"
+    assert (api.last.method, api.last.url.path) == ("DELETE", PAYMENT_LINK_PATH)
+    assert api.last.content == b""
+    assert "content-type" not in api.last.headers
+    assert "idempotency-key" not in api.last.headers
+
+    api.add(200, links.LINK_PAYMENT_LIST)
+    payments = call(rayacash.PaymentLink, "list_payments", links.LINK_ID, status="succeeded")
+    assert type(payments) is rayacash.ListObject
+    assert [type(payment) for payment in payments] == [rayacash.Payment] * 2
+    assert api.last.url.path == f"{PAYMENT_LINK_PATH}/payments"
+    assert dict(api.last.url.params) == {"status": "succeeded"}
+
+
+def test_product_and_link_static_forms_without_a_key(global_api: MockAPI, call: Caller) -> None:
+    # Sin idempotency_key, un UUID v4 por llamada, como en el cliente.
+    global_api.add(201, links.PRODUCT)
+    call(rayacash.Product, "create", name="Remera negra", unit_price=15000)
+    global_api.add(200, links.PRODUCT)
+    call(rayacash.Product, "modify", links.PRODUCT_ID, unit_price=16500)
+    global_api.add(201, links.PAYMENT_LINK)
+    call(rayacash.PaymentLink, "create", items=[{"product": links.PRODUCT_ID}])
+    global_api.add(200, links.PAYMENT_LINK)
+    call(rayacash.PaymentLink, "modify", links.LINK_ID, title="Remera negra lisa")
+    keys = [request.headers["idempotency-key"] for request in global_api.requests]
+    assert len(set(keys)) == 4
+    assert all(uuid.UUID(key).version == 4 for key in keys)
+
+
+def test_products_and_links_in_the_global_style_check_the_same_shapes(
+    global_api: MockAPI, call: Caller
+) -> None:
+    product: Any = rayacash.Product  # llamadas que el type checker ya rechaza
+    link: Any = rayacash.PaymentLink
+    with pytest.raises(TypeError, match="unit_price"):
+        call(product, "create", name="Remera negra")
+    with pytest.raises(TypeError, match=r"^unit_price no puede ser un bool"):
+        call(product, "create", name="Remera negra", unit_price=True)
+    with pytest.raises(ValueError, match=r"^unit_price 'mucho' no es un número"):
+        call(product, "modify", links.PRODUCT_ID, unit_price="mucho")
+    with pytest.raises(TypeError, match=r"^product_id tiene que ser un str, no int\.$"):
+        call(product, "retrieve", 1042)
+    with pytest.raises(TypeError, match=r"^items tiene que ser una lista de dicts"):
+        call(link, "create", items={"product": links.PRODUCT_ID})
+    with pytest.raises(TypeError, match=r"^items\[0\]\.product tiene que ser un str"):
+        call(link, "create", items=[{"product": 1042}])
+    with pytest.raises(TypeError, match=r"^items\[0\]\.unit_price no puede ser un bool"):
+        call(link, "create", items=[{"name": "Remera", "unit_price": True}])
+    with pytest.raises(TypeError, match=r"^collect tiene que ser un dict"):
+        call(link, "modify", links.LINK_ID, collect="email")
+    with pytest.raises(TypeError, match="items"):
+        call(link, "modify", links.LINK_ID, items=[])
+    # Sin id, un DELETE iría a la lista: no se manda nada.
+    with pytest.raises(ValueError, match=r"^payment_link_id no puede estar vacío\.$"):
+        call(link, "delete", "")
+    with pytest.raises(TypeError, match="idempotency_key"):
+        call(link, "delete", links.LINK_ID, idempotency_key="k")
+    with pytest.raises(ValueError, match=r'^payment_link_id no puede ser "\." ni "\.\."\.$'):
+        call(link, "list_payments", "..")
+    assert global_api.requests == []
+
+
+def test_product_instance_modify(global_api: MockAPI, call: Caller) -> None:
+    global_api.add(200, links.PRODUCT)
+    product = rayacash.Product.retrieve(links.PRODUCT_ID)
+    global_api.add(200, links.PRODUCT_ARCHIVED)
+    archived = call(product, "modify", status="archived", description="", idempotency_key="c-1")
+    assert type(archived) is rayacash.Product
+    assert archived.status == "archived"
+    assert product.status == "active"  # devuelve un producto nuevo, no muta el original
+    assert (global_api.last.method, global_api.last.url.path) == ("POST", PRODUCT_PATH)
+    assert global_api.last.content == b'{"description":"","status":"archived"}'
+    assert global_api.last.headers["idempotency-key"] == "c-1"
+
+
+def test_payment_link_instance_modify(global_api: MockAPI, call: Caller) -> None:
+    global_api.add(200, links.PAYMENT_LINK_INACTIVE)
+    link = rayacash.PaymentLink.retrieve(links.LINK_ID)
+    global_api.add(200, links.PAYMENT_LINK)
+    active = call(link, "modify", status="active", max_payments="")
+    assert type(active) is rayacash.PaymentLink
+    assert active.status == "active"
+    assert link.status == "inactive"  # no muta el original
+    assert (global_api.last.method, global_api.last.url.path) == ("POST", PAYMENT_LINK_PATH)
+    assert global_api.last.content == b'{"max_payments":"","status":"active"}'
+    assert uuid.UUID(global_api.last.headers["idempotency-key"]).version == 4
+
+
+def test_payment_link_instance_delete(global_api: MockAPI, call: Caller) -> None:
+    global_api.add(200, links.PAYMENT_LINK)
+    link = rayacash.PaymentLink.retrieve(links.LINK_ID)
+    global_api.add(200, links.PAYMENT_LINK_INACTIVE)
+    deleted = call(link, "delete")
+    assert type(deleted) is rayacash.PaymentLink
+    assert deleted.status == "inactive"
+    assert link.status == "active"  # no muta el original
+    assert (global_api.last.method, global_api.last.url.path) == ("DELETE", PAYMENT_LINK_PATH)
+    assert global_api.last.content == b""
+    assert "idempotency-key" not in global_api.last.headers
+    assert global_api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+    # Tampoco acepta una clave desde la instancia.
+    untyped: Any = link
+    with pytest.raises(TypeError, match="idempotency_key"):
+        call(untyped, "delete", idempotency_key="k")
+    assert len(global_api.requests) == 2
+
+
+def test_payment_link_instance_list_payments(global_api: MockAPI, call: Caller) -> None:
+    global_api.add(200, links.PAYMENT_LINK)
+    link = rayacash.PaymentLink.retrieve(links.LINK_ID)
+    global_api.add(200, links.LINK_PAYMENT_LIST)
+    page = call(link, "list_payments", status="succeeded", limit=10, cursor="c1")
+    assert type(page) is rayacash.ListObject
+    assert [type(payment) for payment in page] == [rayacash.Payment] * 2
+    assert global_api.last.url.path == f"{PAYMENT_LINK_PATH}/payments"
+    assert global_api.last.url.query == b"status=succeeded&limit=10&cursor=c1"
+
+
+def test_product_and_link_instance_methods_use_the_client_they_came_from(
+    global_api: MockAPI, call: Caller
+) -> None:
+    other_api = MockAPI()
+    client = other_api.client(OTHER_KEY)
+    other_api.add(200, links.PRODUCT)
+    product = client.products.retrieve(links.PRODUCT_ID)
+    other_api.add(200, links.PRODUCT_ARCHIVED)
+    call(product, "modify", status="archived")
+    assert other_api.last.url.path == PRODUCT_PATH
+    assert other_api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    # También los de una página: cada link recuerda el RayaClient del que vino.
+    other_api.add(200, links.PAYMENT_LINK_LIST)
+    link = client.payment_links.list().data[1]
+    other_api.add(200, links.PAYMENT_LINK)
+    call(link, "modify", title="Remera negra")
+    assert other_api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    other_api.add(200, links.PAYMENT_LINK_INACTIVE)
+    call(link, "delete")
+    assert (other_api.last.method, other_api.last.url.path) == ("DELETE", PAYMENT_LINK_PATH)
+    assert other_api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    # Y los pagos de un link: el reembolso sale con el mismo cliente.
+    other_api.add(200, links.LINK_PAYMENT_LIST)
+    payment = call(link, "list_payments").data[1]
+    assert other_api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    other_api.add(200, PAYMENT_REFUNDED)
+    assert call(payment, "refund", idempotency_key="r-1").status == "refunded"
+    assert other_api.last.url.path == f"/v1/payments/{PAYMENT_ID}/refund"
+    assert other_api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    assert global_api.requests == []
+
+
+def test_product_and_link_instance_methods_need_an_id(call: Caller) -> None:
+    product = rayacash.Product.construct_from({"object": "product"})
+    with pytest.raises(ValueError, match=r"^Este Product no tiene id: no se puede actualizar\.$"):
+        call(product, "modify", name="Remera")
+    link = rayacash.PaymentLink.construct_from({"object": "payment_link"})
+    for method, problem in (
+        ("modify", "no se puede actualizar"),
+        ("delete", "no se puede eliminar"),
+        ("list_payments", "no se pueden listar sus pagos"),
+    ):
+        with pytest.raises(ValueError, match=rf"^Este PaymentLink no tiene id: {problem}\.$"):
+            call(link, method)
+
+
+def test_product_and_link_update_on_the_class_is_not_the_api(global_api: MockAPI) -> None:
+    # Son dicts: update es dict.update y nunca llama a la API.
+    product: Any = rayacash.Product
+    link: Any = rayacash.PaymentLink
+    with pytest.raises(TypeError):
+        product.update(links.PRODUCT_ID, name="otro")
+    with pytest.raises(TypeError):
+        link.update(links.LINK_ID, title="otro")
+    assert global_api.requests == []
+
+
+def test_payment_link_events_from_construct_event(global_api: MockAPI) -> None:
+    # Un payment.succeeded de un pago de un link, firmado: metadata trae el id del link y, con él,
+    # el link se consulta con la configuración global.
+    body = json.dumps(links.EVENT_LINK_PAYMENT_SUCCEEDED)
+    header = rayacash.WebhookSignature.generate_header(body, WEBHOOK_SECRET)
+    event = rayacash.Webhook.construct_event(body, header, WEBHOOK_SECRET)
+    payment = event.data.object
+    assert isinstance(payment, rayacash.Payment)
+    link_id = payment.metadata.get("payment_link")
+    assert link_id == links.LINK_ID
+    global_api.add(200, links.PAYMENT_LINK)
+    assert rayacash.PaymentLink.retrieve(link_id).title == "Remera negra"
+    assert global_api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+
+
+def test_products_and_links_with_a_key_per_call(api: MockAPI, call: Caller) -> None:
+    rayacash.http_client = api.sync_client()
+    rayacash.async_http_client = api.async_client()
+    api.add(200, links.PRODUCT)
+    call(rayacash.Product, "retrieve", links.PRODUCT_ID, options={"api_key": OTHER_KEY})
+    assert api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+    api.add(200, links.PAYMENT_LINK_INACTIVE)
+    call(rayacash.PaymentLink, "delete", links.LINK_ID, options={"api_key": OTHER_KEY})
+    assert api.last.headers["authorization"] == f"Bearer {OTHER_KEY}"
+
+
+def test_products_and_links_without_any_key(api: MockAPI, call: Caller) -> None:
+    rayacash.http_client = api.sync_client()
+    rayacash.async_http_client = api.async_client()
+    product: dict[str, Any] = {"name": "Remera", "unit_price": 15000}
+    for owner, method, args, kwargs in (
+        (rayacash.Product, "create", (), product),
+        (rayacash.Product, "retrieve", (links.PRODUCT_ID,), {}),
+        (rayacash.Product, "list", (), {}),
+        (rayacash.Product, "modify", (links.PRODUCT_ID,), {"name": "x"}),
+        (rayacash.PaymentLink, "create", (), {"items": [{"product": links.PRODUCT_ID}]}),
+        (rayacash.PaymentLink, "retrieve", (links.LINK_ID,), {}),
+        (rayacash.PaymentLink, "list", (), {}),
+        (rayacash.PaymentLink, "modify", (links.LINK_ID,), {"title": "x"}),
+        (rayacash.PaymentLink, "delete", (links.LINK_ID,), {}),
+        (rayacash.PaymentLink, "list_payments", (links.LINK_ID,), {}),
+    ):
+        with pytest.raises(rayacash.AuthenticationError) as info:
+            call(owner, method, *args, **kwargs)
         assert info.value.code == "API_KEY_MISSING"
     assert api.requests == []
 

@@ -28,5 +28,10 @@ def raya_webhook(request: HttpRequest) -> HttpResponse:
     # si el proceso es lento, encolalo (Celery…) y respondé enseguida: hay 15 s.
     if event.type == "payment.succeeded":
         payment = event.data.object
-        print(f"Pagaron {payment['external_reference']}")
+        # Un pago de un link de pago trae el id del link en metadata y external_reference en None.
+        link_id = payment["metadata"].get("payment_link")
+        if link_id is not None:
+            print(f"Pagaron el link {link_id}: entregá su pedido.")
+        else:
+            print(f"Pagaron el pedido {payment['external_reference']}: entregalo.")
     return HttpResponse(status=200)

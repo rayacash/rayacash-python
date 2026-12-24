@@ -57,8 +57,8 @@ def _create_body(
 class DedicatedAccountService:
     """``client.dedicated_accounts``: un CVU fijo, solo para un cliente que te paga.
 
-    Cada cuenta dedicada tiene su CVU (nuevo, que nunca usó nadie) y su alias. Toda transferencia
-    que llega a una cuenta ``active`` (si tiene ``amount``, por exactamente ese monto) se suma a tu
+    Cada cuenta dedicada es un CVU solo para esa cuenta, con su alias. Toda transferencia que
+    llega a una cuenta ``active`` (si tiene ``amount``, por exactamente ese monto) se suma a tu
     saldo como un cobro, con el plazo de liquidación de tu cuenta, y te avisamos con el webhook
     ``dedicated_account.transfer_received``; la que no aceptamos se la devolvemos a quien la hizo
     (``dedicated_account.transfer_returned``; si no se puede devolver, la resolvemos por soporte).
@@ -89,9 +89,14 @@ class DedicatedAccountService:
     ) -> DedicatedAccount:
         """Crea una cuenta dedicada (``POST /v1/dedicated_accounts``).
 
-        Damos de alta un CVU nuevo, así que puede tardar hasta ~45 s (el timeout por defecto es de
-        65 s): responde ``201`` con la cuenta ``active``, su ``cvu`` y su ``alias``. Si el alias que
-        pediste no está disponible, no se crea: ``UnprocessableEntityError`` con
+        Damos de alta el CVU, así que puede tardar hasta ~45 s (el timeout por defecto es de 65 s):
+        responde ``201`` con la cuenta ``active``, su ``cvu`` y su ``alias``.
+
+        Necesita tu negocio configurado y con su nombre comercial aprobado: si no,
+        ``PermissionDeniedError`` con ``code == "MERCHANT_NOT_CONFIGURED"`` o, si solo falta el
+        nombre comercial, ``"BUSINESS_NAME_REQUIRED"``.
+
+        Si el alias que pediste no está disponible, no se crea: ``UnprocessableEntityError`` con
         ``code == "ALIAS_UNAVAILABLE"`` (``error.data["field"] == "alias"``): probá con otro,
         también si te lo respondemos al reintentar. Si no pudimos dar de alta el CVU, tampoco:
         ``APIError`` con ``code == "BANK_UNAVAILABLE"`` y ``error.retry_after``, que el SDK no
@@ -201,12 +206,15 @@ class DedicatedAccountService:
     ) -> DedicatedAccount:
         """Cierra una cuenta dedicada (``POST /v1/dedicated_accounts/:cvu/close``, sin body).
 
-        Es definitivo: deja de aceptar transferencias, las que lleguen después se las devolvemos a
-        quien las hizo (``account_closed``) y el CVU y su alias no se vuelven a usar. Responde la
-        cuenta ``closed`` (``closed_by`` en ``"account"``) y te avisamos con
-        ``dedicated_account.closed``. Si ya estaba cerrada (también una de un solo uso que ya se
-        usó), la devuelve como está. No confundir con ``client.close()``, que cierra las
-        conexiones del cliente.
+        Es definitivo: deja de aceptar transferencias y las que lleguen después se las devolvemos a
+        quien las hizo (``account_closed``). Responde la cuenta ``closed`` (``closed_by`` en
+        ``"account"``) y te avisamos con ``dedicated_account.closed``. Si ya estaba cerrada
+        (también una de un solo uso que ya se usó), la devuelve como está. No confundir con
+        ``client.close()``, que cierra las conexiones del cliente.
+
+        El CVU y su alias no se reusan, salvo que tu negocio tenga vencimiento: después de
+        ``expires_at`` pueden pasar a otra cuenta tuya. Si ya venció, no la cierres por su CVU:
+        cerrarías la que hoy lo tiene.
 
         :param idempotency_key: Recomendada. Si no la pasás, generamos una que protege los
             reintentos de esta llamada.

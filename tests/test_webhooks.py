@@ -10,6 +10,7 @@ import rayacash
 from rayacash import _webhook
 from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
+from tests import fixtures_payment_links as links
 from tests import fixtures_psp as psp
 from tests.fixtures import (
     EVENT_PAYMENT_SUCCEEDED,
@@ -458,6 +459,29 @@ def test_event_type_lists_the_psp_events() -> None:
         "checkout.failed",
         "checkout.refunded",
     )
+
+
+# --- Links de pago: el payment.succeeded de un pago de un link -----------------------------------
+
+
+def test_construct_event_with_a_payment_of_a_link() -> None:
+    # Sin tipos de evento nuevos: es el payment.succeeded de siempre, con el link en metadata.
+    data = links.EVENT_LINK_PAYMENT_SUCCEEDED
+    body = json.dumps(data).encode()
+    header = rayacash.WebhookSignature.generate_header(body, WEBHOOK_SECRET)
+    event = rayacash.Webhook.construct_event(body, header, WEBHOOK_SECRET)
+    assert event.type == "payment.succeeded"
+    assert event.livemode is True  # los links de pago no existen en un sandbox
+    payment = event.data.object
+    assert isinstance(payment, rayacash.Payment)
+    # quantity es un número, tal como lo manda la API.
+    assert payment.metadata == {
+        "payment_link": links.LINK_ID,
+        "item": links.LINK_ITEM_ID,
+        "quantity": 1,
+    }
+    assert event.to_dict() == data
+    assert not [name for name in get_args(rayacash.EventType) if "link" in name]
 
 
 # --- Cuentas dedicadas: los eventos dedicated_account.* -----------------------------------------

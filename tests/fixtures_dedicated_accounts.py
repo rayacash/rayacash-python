@@ -1,15 +1,15 @@
 """Los objetos de ejemplo de las cuentas dedicadas (api.md › Cuentas dedicadas).
 
-ACCOUNT_ACTIVE, ACCOUNT_SINGLE_USE_USED, TRANSFER_RECEIVED y TRANSFER_RETURNED son copias
-literales de los JSON de ejemplo de la referencia (raya.cash/api/dedicated-accounts): los tres
-SDKs testean con los mismos vectores. El CVU es el demoCvu("api-reference-cuenta-dedicada") de la
-web (el de la cuenta de un solo uso, demoCvu("api-reference-cuenta-dedicada-2")), los alias
-llevan guion bajo (un alias real no lo admite) y quien paga es «Juan Ejemplo», con el CUIL y la
-cuenta de ejemplo de la referencia. Los estados que la referencia no muestra (cerrada por Raya,
-sin amount, la de un solo uso antes de usarse y su transferencia, una transferencia sin payer o
-con un importe ilegible) salen de los mismos objetos. Los textos de los errores son los literales
-de la API (publicapi/errors.py y dedicated_params.py). Se importa como
-``from tests import fixtures_dedicated_accounts as dedicated``.
+ACCOUNT_ACTIVE, ACCOUNT_SINGLE_USE_USED, ACCOUNT_EXPIRED, TRANSFER_RECEIVED y TRANSFER_RETURNED
+son copias literales de los JSON de ejemplo de la referencia (raya.cash/api/dedicated-accounts):
+los tres SDKs testean con los mismos vectores. El CVU es el demoCvu("api-reference-cuenta-dedicada")
+de la web (el de la cuenta de un solo uso, demoCvu("api-reference-cuenta-dedicada-2"), y el de la
+que venció, demoCvu("api-reference-cuenta-dedicada-3")), los alias llevan guion bajo (un alias real
+no lo admite) y quien paga es «Juan Ejemplo», con el CUIL y la cuenta de ejemplo de la
+referencia. Los estados que la referencia no muestra (cerrada por Raya, sin amount, la de un solo
+uso antes de usarse y su transferencia, una transferencia sin payer o con un importe ilegible)
+salen de los mismos objetos. Los textos de los errores son los literales de la API. Se importa
+como ``from tests import fixtures_dedicated_accounts as dedicated``.
 """
 
 from __future__ import annotations
@@ -27,12 +27,14 @@ RETURNED_ID = "dat_2Fj8Tn5Yq1Ws7Kd4Mx9Pb6Rg"
 SINGLE_USE_CVU = "0000123340523348525682"
 SINGLE_USE_ALIAS = "cliente_ejemplo_9031"
 SINGLE_USE_RECEIVED_ID = "dat_4Hx9Qm2Tz7Kc1Wv5Rb8Nd3Lp"
+# La que venció sin usarse.
+EXPIRED_CVU = "0000123319103589148136"
 
 # Las Idempotency-Keys de los ejemplos de crear y de cerrar.
 CREATE_KEY = "6c1f9a2e-7b4d-4e85-9a3c-2d8e5f1b7a64"
 CLOSE_KEY = "b8e2d4f6-1a3c-4b57-8d9e-0f2a4c6e8b13"
 
-# Las 14 claves, en el orden de la API: el mismo objeto al crearla, en el GET, al cerrarla y en
+# Las 15 claves, en el orden de la API: el mismo objeto al crearla, en el GET, al cerrarla y en
 # los eventos dedicated_account.created y dedicated_account.closed.
 ACCOUNT_ACTIVE: dict[str, Any] = {
     "cvu": "0000123360268641645335",
@@ -47,6 +49,7 @@ ACCOUNT_ACTIVE: dict[str, Any] = {
     "external_reference": "cliente-8812",
     "metadata": {"cliente_id": "8812"},
     "created_at": "2026-10-24T13:05:12Z",
+    "expires_at": None,
     "closed_at": None,
     "closed_by": None,
 }
@@ -65,7 +68,6 @@ ACCOUNT_CLOSED_BY_RAYA: dict[str, Any] = {**ACCOUNT_CLOSED, "closed_by": "raya"}
 ACCOUNT_ANY_AMOUNT: dict[str, Any] = {
     **ACCOUNT_ACTIVE,
     "alias": None,
-    "holder_name": "RAYA CASH",
     "amount": None,
     "description": None,
     "external_reference": None,
@@ -87,6 +89,7 @@ ACCOUNT_SINGLE_USE_USED: dict[str, Any] = {
     "external_reference": "cliente-9031",
     "metadata": {"cliente_id": "9031"},
     "created_at": "2026-10-24T13:10:44Z",
+    "expires_at": None,
     "closed_at": "2026-10-24T16:45:09Z",
     "closed_by": "single_use",
 }
@@ -97,6 +100,26 @@ ACCOUNT_SINGLE_USE_ACTIVE: dict[str, Any] = {
     "status": "active",
     "closed_at": None,
     "closed_by": None,
+}
+
+# Una de un solo uso que venció sin usarse, en un negocio con vencimiento: la cerramos sola a esa
+# hora (closed_by en expired y closed_at igual a expires_at).
+ACCOUNT_EXPIRED: dict[str, Any] = {
+    "cvu": "0000123319103589148136",
+    "object": "dedicated_account",
+    "alias": "cliente_ejemplo_7754",
+    "holder_name": "COMERCIO EJEMPLO",
+    "status": "closed",
+    "amount": 45000,
+    "single_use": True,
+    "currency": "ARS",
+    "description": "Pago único del cliente 7754",
+    "external_reference": "cliente-7754",
+    "metadata": {"cliente_id": "7754"},
+    "created_at": "2026-10-24T13:20:05Z",
+    "expires_at": "2026-10-31T13:20:05Z",
+    "closed_at": "2026-10-31T13:20:05Z",
+    "closed_by": "expired",
 }
 
 # El body de la request de ejemplo de crear, en el orden de la API: amount, description,

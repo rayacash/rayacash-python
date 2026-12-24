@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 import rayacash
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
+from tests import fixtures_payment_links as links
 from tests import fixtures_psp as psp
 from tests.fixtures import transfer_page
 from tests.fixtures_apps import PAYOUT_COMPLETED
@@ -492,3 +494,157 @@ def test_merchants_global_async_auto_paging(api: MockAPI) -> None:
 
     assert asyncio.run(collect()) == ["m1", "m2", "m3", "m4", "m5"]
     assert [r.url.params.get("status") for r in api.requests] == ["active"] * 3
+
+
+# --- Links de pago: products.list, payment_links.list y payment_links.list_payments --------------
+
+# Cada lista: su ruta, sus páginas de ejemplo y el tipo de lo que trae. La de los pagos de un link
+# (la única con un id en la ruta) trae el Payment de siempre.
+LINK_LISTS: dict[str, tuple[str, Callable[..., dict[str, Any]], type[rayacash.RayaObject]]] = {
+    "products": ("/v1/products", links.product_page, rayacash.Product),
+    "payment_links": ("/v1/payment_links", links.link_page, rayacash.PaymentLink),
+    "payments": (
+        f"/v1/payment_links/{links.LINK_ID}/payments",
+        links.link_payment_page,
+        rayacash.Payment,
+    ),
+}
+
+
+def queue_three_link_list_pages(api: MockAPI, resource: str) -> None:
+    page = LINK_LISTS[resource][1]
+    api.add(200, page(["l1", "l2"], next_cursor="k1"))
+    api.add(200, page(["l3", "l4"], next_cursor="k2"))
+    api.add(200, page(["l5"], next_cursor=None))
+
+
+def link_list(client: rayacash.RayaClient, resource: str, **filters: Any) -> Any:
+    if resource == "products":
+        return client.products.list(**filters)
+    if resource == "payment_links":
+        return client.payment_links.list(**filters)
+    return client.payment_links.list_payments(links.LINK_ID, **filters)
+
+
+async def link_list_async(client: rayacash.RayaClient, resource: str, **filters: Any) -> Any:
+    if resource == "products":
+        return await client.products.list_async(**filters)
+    if resource == "payment_links":
+        return await client.payment_links.list_async(**filters)
+    return await client.payment_links.list_payments_async(links.LINK_ID, **filters)
+
+
+@pytest.mark.parametrize("resource", LINK_LISTS)
+def test_link_lists_auto_paging(client: rayacash.RayaClient, api: MockAPI, resource: str) -> None:
+    path, _, cls = LINK_LISTS[resource]
+    queue_three_link_list_pages(api, resource)
+    page = link_list(client, resource, status="active", limit=2, options={"api_key": OTHER_KEY})
+    found = list(page.auto_paging_iter())
+    assert [item.id for item in found] == ["l1", "l2", "l3", "l4", "l5"]
+    assert all(type(item) is cls for item in found)
+    assert len(api.requests) == 3  # al llegar al final no pide otra página
+    filters = {"status": "active", "limit": "2"}
+    assert [dict(r.url.params) for r in api.requests] == [
+        filters,
+        {**filters, "cursor": "k1"},
+        {**filters, "cursor": "k2"},
+    ]
+    assert {(r.method, r.url.path) for r in api.requests} == {("GET", path)}
+    # Las opciones de la primera request también viajan en las siguientes.
+    assert {r.headers["authorization"] for r in api.requests} == {f"Bearer {OTHER_KEY}"}
+
+
+@pytest.mark.parametrize("resource", LINK_LISTS)
+def test_link_lists_async_auto_paging(
+    client: rayacash.RayaClient, api: MockAPI, resource: str
+) -> None:
+    path, _, cls = LINK_LISTS[resource]
+    queue_three_link_list_pages(api, resource)
+
+    async def collect() -> list[Any]:
+        page = await link_list_async(client, resource, status="succeeded")
+        return [item async for item in page.auto_paging_iter()]
+
+    found = asyncio.run(collect())
+    assert [item.id for item in found] == ["l1", "l2", "l3", "l4", "l5"]
+    assert all(type(item) is cls for item in found)
+    assert [dict(r.url.params) for r in api.requests][1:] == [
+        {"status": "succeeded", "cursor": "k1"},
+        {"status": "succeeded", "cursor": "k2"},
+    ]
+    assert {r.url.path for r in api.requests} == {path}
+
+
+@pytest.mark.parametrize("resource", LINK_LISTS)
+def test_link_lists_paging_can_stop_halfway(
+    client: rayacash.RayaClient, api: MockAPI, resource: str
+) -> None:
+    queue_three_link_list_pages(api, resource)
+    ids: list[str] = []
+    for item in link_list(client, resource).auto_paging_iter():
+        ids.append(item.id)
+        if len(ids) == 3:
+            break
+    assert ids == ["l1", "l2", "l3"]
+    assert len(api.requests) == 2
+    assert api.pending == 1
+
+
+@pytest.mark.parametrize("resource", LINK_LISTS)
+def test_link_lists_next_page(client: rayacash.RayaClient, api: MockAPI, resource: str) -> None:
+    path, page_of, _ = LINK_LISTS[resource]
+    api.add(200, page_of(["l1"], next_cursor=links.NEXT_CURSOR))
+    page = link_list(client, resource, limit=1)
+    assert page.has_more is True
+    api.add(200, page_of(["l2"], next_cursor=None))
+    second = page.next_page()
+    assert [item.id for item in second] == ["l2"]
+    assert api.last.url.path == path
+    assert dict(api.last.url.params) == {"limit": "1", "cursor": links.NEXT_CURSOR}
+    # En la última página no pide nada.
+    assert second.next_page().data == []
+    assert asyncio.run(second.next_page_async()).data == []
+    assert len(api.requests) == 2
+
+
+def test_link_lists_global_auto_paging(api: MockAPI) -> None:
+    rayacash.api_key = TEST_KEY
+    rayacash.http_client = api.sync_client()
+    queue_three_link_list_pages(api, "products")
+    products = rayacash.Product.list(limit=2)
+    assert [item.id for item in products.auto_paging_iter()] == ["l1", "l2", "l3", "l4", "l5"]
+    queue_three_link_list_pages(api, "payment_links")
+    payment_links = rayacash.PaymentLink.list(limit=2)
+    assert [item.id for item in payment_links.auto_paging_iter()] == ["l1", "l2", "l3", "l4", "l5"]
+    # Los pagos de un link, con el id o desde el link.
+    queue_three_link_list_pages(api, "payments")
+    payments = rayacash.PaymentLink.list_payments(links.LINK_ID, limit=2)
+    assert [item.id for item in payments.auto_paging_iter()] == ["l1", "l2", "l3", "l4", "l5"]
+    link = rayacash.PaymentLink.construct_from(links.PAYMENT_LINK)
+    queue_three_link_list_pages(api, "payments")
+    payments = link.list_payments(limit=2)
+    assert [item.id for item in payments.auto_paging_iter()] == ["l1", "l2", "l3", "l4", "l5"]
+    assert [r.url.params.get("cursor") for r in api.requests] == [None, "k1", "k2"] * 4
+    assert {r.headers["authorization"] for r in api.requests} == {f"Bearer {TEST_KEY}"}
+
+
+def test_link_lists_global_async_auto_paging(api: MockAPI) -> None:
+    rayacash.api_key = TEST_KEY
+    rayacash.async_http_client = api.async_client()
+
+    async def collect(page: rayacash.ListObject[Any]) -> list[str]:
+        return [item.id async for item in page.auto_paging_iter()]
+
+    async def run() -> list[list[str]]:
+        link = rayacash.PaymentLink.construct_from(links.PAYMENT_LINK)
+        return [
+            await collect(await rayacash.Product.list_async(status="active")),
+            await collect(await rayacash.PaymentLink.list_async(status="active")),
+            await collect(await rayacash.PaymentLink.list_payments_async(links.LINK_ID)),
+            await collect(await link.list_payments_async()),
+        ]
+
+    for resource in ("products", "payment_links", "payments", "payments"):
+        queue_three_link_list_pages(api, resource)
+    assert asyncio.run(run()) == [["l1", "l2", "l3", "l4", "l5"]] * 4
+    assert [r.url.params.get("status") for r in api.requests] == ["active"] * 6 + [None] * 6

@@ -10,6 +10,7 @@ import pytest
 
 import rayacash
 from rayacash._util import _logfmt
+from tests import fixtures_payment_links as links
 from tests.fixtures import (
     BALANCE,
     PAYMENT_ID,
@@ -18,6 +19,8 @@ from tests.fixtures import (
     TRANSFER_OUTBOUND_PENDING,
 )
 from tests.helpers import TEST_KEY, Caller, MockAPI
+
+LINK_URL = f"https://api.raya.cash/v1/payment_links/{links.LINK_ID}"
 
 
 def create_payment(client: rayacash.RayaClient, call: Caller, **kwargs: object) -> rayacash.Payment:
@@ -182,6 +185,131 @@ def test_get_connection_errors_have_no_idempotency_key(
         client.balance.retrieve()
     assert info.value.code == "NETWORK_ERROR"
     assert info.value.idempotency_key is None
+
+
+# --- DELETE: como un GET, sin body y sin Idempotency-Key ------------------------------------------
+
+
+def check_deletes(api: MockAPI, count: int) -> None:
+    """``count`` requests iguales: el mismo DELETE, sin body ni Idempotency-Key."""
+    assert len(api.requests) == count
+    for request in api.requests:
+        assert (request.method, str(request.url)) == ("DELETE", LINK_URL)
+        assert request.content == b""
+        for header in ("content-type", "content-length", "transfer-encoding", "idempotency-key"):
+            assert header not in request.headers
+        assert request.headers["authorization"] == f"Bearer {TEST_KEY}"
+
+
+def test_a_delete_is_retried_without_a_key(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    # Es idempotente: repetirlo deja todo igual, así que se reintenta como un GET.
+    api.add_error(503, "TEMPORARILY_UNAVAILABLE", headers={"Retry-After": "5"})
+    api.fail_with(httpx.ConnectError("cortado"))
+    api.add(200, links.PAYMENT_LINK_INACTIVE)
+    link = call(client.payment_links, "delete", links.LINK_ID)
+    assert link.status == "inactive"
+    assert link.last_response is not None
+    assert link.last_response.idempotency_key is None
+    check_deletes(api, 3)
+    assert sleeps == [5.0, 1.0]
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "headers", "expected_sleep"),
+    [
+        (408, "INTERNAL_ERROR", {}, 0.5),
+        (429, "RATE_LIMITED", {"Retry-After": "7"}, 7.0),
+        (429, "RATE_LIMITED", {}, 0.5),
+        (500, "INTERNAL_ERROR", {}, 0.5),
+        (503, "TEMPORARILY_UNAVAILABLE", {"Retry-After": "5"}, 5.0),
+    ],
+)
+def test_delete_retries_the_same_responses_as_a_get(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    sleeps: list[float],
+    status: int,
+    code: str,
+    headers: dict[str, str],
+    expected_sleep: float,
+) -> None:
+    api.add_error(status, code, headers=headers)
+    api.add(200, links.PAYMENT_LINK_INACTIVE)
+    assert call(client.payment_links, "delete", links.LINK_ID).status == "inactive"
+    check_deletes(api, 2)
+    assert sleeps == [expected_sleep]
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "headers", "error"),
+    [
+        (403, "SANDBOX_NOT_SUPPORTED", {}, rayacash.PermissionDeniedError),
+        (404, "PAYMENT_LINK_NOT_FOUND", {}, rayacash.NotFoundError),
+        (405, "METHOD_NOT_ALLOWED", {}, rayacash.InvalidRequestError),
+        (429, "RATE_LIMITED", {"Retry-After": "120"}, rayacash.RateLimitError),
+        (503, "API_UNAVAILABLE", {}, rayacash.APIError),
+    ],
+)
+def test_delete_does_not_retry_the_rest(
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    sleeps: list[float],
+    status: int,
+    code: str,
+    headers: dict[str, str],
+    error: type[rayacash.RayaError],
+) -> None:
+    api.add_error(status, code, headers=headers)
+    with pytest.raises(error) as info:
+        call(client.payment_links, "delete", links.LINK_ID)
+    assert info.value.code == code
+    assert info.value.idempotency_key is None
+    check_deletes(api, 1)
+    assert sleeps == []
+
+
+def test_delete_gives_up_after_the_last_retry(
+    client: rayacash.RayaClient, api: MockAPI, call: Caller, sleeps: list[float]
+) -> None:
+    for _ in range(3):
+        api.add_error(500, "INTERNAL_ERROR")
+    with pytest.raises(rayacash.APIError) as error:
+        call(client.payment_links, "delete", links.LINK_ID)
+    assert error.value.idempotency_key is None
+    check_deletes(api, 3)
+    assert sleeps == [0.5, 1.0]
+    # Un corte también: sin clave, el mensaje no la nombra.
+    api.requests.clear()
+    for _ in range(3):
+        api.fail_with(httpx.ReadTimeout("lento"))
+    with pytest.raises(rayacash.APIConnectionError) as info:
+        call(client.payment_links, "delete", links.LINK_ID)
+    assert info.value.code == "TIMEOUT"
+    assert info.value.message == "La API de Raya no respondió a tiempo."
+    assert info.value.should_retry is True
+    assert info.value.idempotency_key is None
+    check_deletes(api, 3)
+
+
+def test_delete_logs_its_method_and_no_key(
+    client: rayacash.RayaClient, api: MockAPI, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rayacash.log = "debug"
+    api.add_error(503, "TEMPORARILY_UNAVAILABLE", headers={"Retry-After": "5"})
+    api.add(200, links.PAYMENT_LINK_INACTIVE)
+    client.payment_links.delete(links.LINK_ID)
+    err = capsys.readouterr().err
+    path = f"method=DELETE path=/v1/payment_links/{links.LINK_ID}"
+    assert f'message="Request a la API de Raya" {path} attempt=1' in err
+    assert f'message="Reintentando la request" {path} retry=1' in err
+    assert f'message="Respuesta de la API de Raya" {path} status=200' in err
+    assert "idempotency_key" not in err
+    assert TEST_KEY not in err
+    assert "Remera negra" not in err  # el body de la respuesta nunca se loguea
 
 
 def test_local_protocol_errors_are_not_retried(client: rayacash.RayaClient, api: MockAPI) -> None:

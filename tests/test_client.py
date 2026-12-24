@@ -9,6 +9,7 @@ import pytest
 
 import rayacash
 from rayacash._requestor import HTTPClientManager
+from tests import fixtures_payment_links as links
 from tests.fixtures import (
     BALANCE,
     EVENT_PAYMENT_SUCCEEDED,
@@ -300,6 +301,26 @@ def test_raw_request(client: rayacash.RayaClient, api: MockAPI) -> None:
     assert api.last.headers["idempotency-key"] == payment.last_response.idempotency_key
 
 
+def test_raw_request_delete(client: rayacash.RayaClient, api: MockAPI, call: Caller) -> None:
+    api.add(200, links.PAYMENT_LINK_INACTIVE)
+    link = call(client, "raw_request", "delete", f"/v1/payment_links/{links.LINK_ID}")
+    assert type(link) is rayacash.PaymentLink
+    assert link.status == "inactive"
+    assert api.last.method == "DELETE"
+    assert str(api.last.url) == f"https://api.raya.cash/v1/payment_links/{links.LINK_ID}"
+    assert api.last.content == b""
+    for header in ("content-type", "content-length", "idempotency-key"):
+        assert header not in api.last.headers
+    assert api.last.headers["authorization"] == f"Bearer {TEST_KEY}"
+    # Con params, van en la query, como en un GET.
+    api.add(200, {"object": "nuevo"})
+    call(client, "raw_request", "DELETE", "/v1/algo/1", params={"motivo": "cierre", "skip": None})
+    assert (api.last.method, str(api.last.url)) == (
+        "DELETE",
+        "https://api.raya.cash/v1/algo/1?motivo=cierre",
+    )
+
+
 def test_raw_request_async_lists_can_paginate(client: rayacash.RayaClient, api: MockAPI) -> None:
     api.add(200, TRANSFER_LIST)
     page = asyncio.run(client.raw_request_async("get", "/v1/transfers", params={"limit": 2}))
@@ -313,16 +334,41 @@ def test_raw_request_async_lists_can_paginate(client: rayacash.RayaClient, api: 
 @pytest.mark.parametrize(
     ("method", "path", "kwargs", "message"),
     [
-        ("put", "/v1/balance", {}, "GET y POST"),
+        ("put", "/v1/balance", {}, r"^La API solo acepta GET, POST y DELETE\.$"),
+        ("patch", "/v1/balance", {}, r"^La API solo acepta GET, POST y DELETE\.$"),
         ("get", "v1/balance", {}, "empezar con /"),
         ("get", "/v1/balance", {"idempotency_key": "x"}, "solo va en los POST"),
+        # El body, solo en un POST: en un GET, los filtros van en params.
+        (
+            "get",
+            "/v1/transfers",
+            {"body": {"limit": 5}},
+            r"^Un GET no lleva body: mandá los filtros en params\.$",
+        ),
+        ("get", "/v1/transfers", {"body": {}}, "^Un GET no lleva body"),
+        # Un DELETE va sin body (ni siquiera vacío) y sin clave, con el mismo error que un GET.
+        ("delete", "/v1/algo/1", {"body": {"a": 1}}, r"^Un DELETE no lleva body\.$"),
+        ("delete", "/v1/algo/1", {"body": {}}, r"^Un DELETE no lleva body\.$"),
+        (
+            "delete",
+            "/v1/algo/1",
+            {"idempotency_key": "x"},
+            r"^La Idempotency-Key solo va en los POST\.$",
+        ),
     ],
 )
 def test_raw_request_validation(
-    client: rayacash.RayaClient, method: str, path: str, kwargs: dict[str, Any], message: str
+    client: rayacash.RayaClient,
+    api: MockAPI,
+    call: Caller,
+    method: str,
+    path: str,
+    kwargs: dict[str, Any],
+    message: str,
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        client.raw_request(method, path, **kwargs)
+        call(client, "raw_request", method, path, **kwargs)
+    assert api.requests == []
 
 
 @pytest.mark.parametrize("path", ["/v1/algo?x=1", "/v1/algo#x", "/v1/algo?", "/v1/algo/#"])

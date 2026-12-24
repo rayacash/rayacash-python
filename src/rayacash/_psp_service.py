@@ -2,10 +2,10 @@
 
 ``PspService`` solo cuelga los tres servicios: ``customers`` (los clientes y sus acciones),
 ``transfers`` (lo que reciben y lo que transferís en su nombre) y ``balance`` (tu saldo y el de tus
-clientes). Van con tu clave secreta. Los parámetros viajan en el orden de la API
-(``pspexternal/api_params.py``) y solo los que vinieron: los ``None`` se omiten.
-``customers.create`` tiene tres formas, una por ``@overload``: con Identidad (solo
-``identity_verification``), con las fotos (una persona humana) o una persona jurídica.
+clientes). Van con tu clave secreta. Los parámetros viajan en el orden de la API y solo los que
+vinieron: los ``None`` se omiten. ``customers.create`` tiene tres formas, una por ``@overload``:
+con Identidad (solo ``identity_verification``), con las fotos (una persona humana) o una persona
+jurídica.
 """
 
 from __future__ import annotations

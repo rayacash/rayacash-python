@@ -15,6 +15,8 @@ from rayacash._list_object import ListObject
 from rayacash._merchant import Merchant
 from rayacash._oauth import OAuthToken
 from rayacash._payment import Payment
+from rayacash._payment_link import PaymentLink
+from rayacash._product import Product
 from rayacash._psp_balance import PspBalance, PspCustomerBalance
 from rayacash._psp_customer import PspCustomer
 from rayacash._psp_document_request import PspDocumentRequest
@@ -49,6 +51,9 @@ OBJECT_CLASSES: dict[str, type[RayaObject]] = {
     "merchant": Merchant,
     "oauth_token": OAuthToken,
     "payment": Payment,
+    # Un link de pago y lo que vende. Los ítems del link no traen object: son PaymentLink.Item.
+    "payment_link": PaymentLink,
+    "product": Product,
     "psp.balance": PspBalance,
     "psp.customer": PspCustomer,
     "psp.customer_balance": PspCustomerBalance,
