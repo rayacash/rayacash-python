@@ -19,6 +19,12 @@ Merchants (cobrar a nombre de las empresas que son tus clientes, con tu clave se
     )
     payment = client.payments.create(amount=15000, merchant=merchant.id)  # CVU a su nombre
 
+Links de pago (una página para cobrar, que compartís con un link; con tu clave secreta)::
+
+    product = client.products.create(name="Remera negra", unit_price=15000)
+    link = client.payment_links.create(items=[{"product": product.id}])
+    print(link.checkout_url)  # el link que compartís con quien te paga
+
 Cuentas dedicadas (un CVU fijo para cada cliente que te paga, con tu clave secreta)::
 
     account = client.dedicated_accounts.create(amount=45000, external_reference="cliente-8812")
@@ -79,10 +85,10 @@ from rayacash._version import VERSION
 __version__ = VERSION
 
 # --- Configuración del estilo global -------------------------------------------------------
-# Solo la usan rayacash.Balance / Transfer / Payment / Merchant / DedicatedAccount /
-# Reconciliation / OAuth / User / ConnectOrder / ConnectPayout / IdentityVerification /
-# PspCustomer / PspTransfer / PspBalance / Invoice. Un RayaClient tiene la suya, salvo el logging
-# (log y RAYA_LOG), que vale para todo el proceso.
+# Solo la usan rayacash.Balance / Transfer / Payment / Merchant / Product / PaymentLink /
+# DedicatedAccount / Reconciliation / OAuth / User / ConnectOrder / ConnectPayout /
+# IdentityVerification / PspCustomer / PspTransfer / PspBalance / Invoice. Un RayaClient tiene la
+# suya, salvo el logging (log y RAYA_LOG), que vale para todo el proceso.
 
 #: Tu clave secreta (raya_sk_live_…) o el access_token de una cuenta conectada (raya_at_live_…);
 #: en un sandbox, sus pares de prueba (raya_sk_test_… o raya_at_test_…). Si es None, se lee de la
@@ -155,6 +161,8 @@ from rayacash._list_object import AnyIterator, ListObject  # noqa: E402
 from rayacash._merchant import Merchant, MerchantDeactivatedBy, MerchantStatus  # noqa: E402
 from rayacash._oauth import OAuth, OAuthToken  # noqa: E402
 from rayacash._payment import Payment, PaymentStatus  # noqa: E402
+from rayacash._payment_link import PaymentLink, PaymentLinkStatus  # noqa: E402
+from rayacash._product import Product, ProductStatus  # noqa: E402
 from rayacash._psp_balance import PspBalance, PspCustomerBalance  # noqa: E402
 from rayacash._psp_customer import (  # noqa: E402
     PspCustomer,
@@ -251,8 +259,12 @@ __all__ = [
     "OAuth",
     "OAuthToken",
     "Payment",
+    "PaymentLink",
+    "PaymentLinkStatus",
     "PaymentStatus",
     "PermissionDeniedError",
+    "Product",
+    "ProductStatus",
     "PspBalance",
     "PspCustomer",
     "PspCustomerBalance",

@@ -208,7 +208,9 @@ class Payment(RayaObject):
     #: ``amount_mismatch`` si transfirieron de menos (nunca en un pago de monto abierto); ``None``
     #: si no falló.
     failure_code: Literal["amount_mismatch"] | None
-    #: Tus pares clave-valor (un dict común). ``{}`` si no mandaste ninguno.
+    #: Tus pares clave-valor (un dict común). ``{}`` si no mandaste ninguno. En un pago de un link
+    #: de pago dicen qué se pagó: ``payment_link`` (el ``id`` del link), ``item`` (el del ítem; no
+    #: viene en uno de monto abierto) y ``quantity`` (las unidades: un número, no un texto).
     metadata: dict[str, str]
     #: Hasta cuándo se puede pagar (ISO 8601 en UTC).
     expires_at: str

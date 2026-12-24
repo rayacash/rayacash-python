@@ -28,7 +28,7 @@ def _create_body(
     expires_in: int | None,
     reference: str | None,
 ) -> dict[str, Any]:
-    """El body en el orden del contrato (``identity/api_params.py`` de la API).
+    """El body, en el orden de la API.
 
     Los rangos y los formatos los valida la API, con ``data.field``: acá, solo las formas que
     nunca pueden andar.

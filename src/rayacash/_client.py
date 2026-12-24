@@ -18,7 +18,9 @@ from rayacash._identity_verification_service import IdentityService
 from rayacash._invoice_service import InvoiceService
 from rayacash._list_object import ListObject
 from rayacash._oauth_service import OAuthService
+from rayacash._payment_link_service import PaymentLinkService
 from rayacash._payment_service import PaymentService
+from rayacash._product_service import ProductService
 from rayacash._psp_service import PspService
 from rayacash._raya_object import RayaObject
 from rayacash._reconciliation_service import ReconciliationService
@@ -97,6 +99,10 @@ class RayaClient:
     de alta (cada una con su descriptor) y ``client.payments.create(..., merchant=…)`` crea el
     pago con un CVU a nombre de ese descriptor, también con tu clave secreta.
 
+    Para cobrar con un link, ``client.payment_links.create(...)`` crea la página de pago y te
+    devuelve su ``checkout_url``, y ``client.products`` guarda lo que vendés para ponerlo en los
+    links que quieras, también con tu clave secreta.
+
     Para darle un CVU fijo a cada cliente que te paga, ``client.dedicated_accounts`` crea cuentas
     dedicadas (cada una con su CVU y su alias) y te avisamos por webhook cada transferencia que
     aceptamos o devolvemos, también con tu clave secreta. ``client.dedicated_accounts.close(cvu)``
@@ -129,7 +135,8 @@ class RayaClient:
         ``httpx.Timeout``. El servidor corta a los 60 s y crear un pago puede tardar ~40 s.
     :param max_network_retries: Reintentos ante cortes, 408, 429, 5xx e
         ``IDEMPOTENCY_KEY_IN_USE`` (por defecto 2). Los POST reintentan con la misma
-        Idempotency-Key, así que nunca se ejecutan dos veces.
+        Idempotency-Key, así que nunca se ejecutan dos veces; un DELETE, sin ella, porque
+        repetirlo deja todo igual.
     :param http_client: Un ``httpx.Client`` propio (proxies, certificados…). No lo cerramos.
     :param async_http_client: Lo mismo, para los métodos ``*_async``.
     :param app_info: ``{"name", "version", "url"}`` de tu plugin, para el User-Agent.
@@ -138,6 +145,8 @@ class RayaClient:
     balance: BalanceService
     transfers: TransferService
     payments: PaymentService
+    products: ProductService
+    payment_links: PaymentLinkService
     dedicated_accounts: DedicatedAccountService
     reconciliations: ReconciliationService
     oauth: OAuthService
@@ -184,6 +193,8 @@ class RayaClient:
         self.balance = BalanceService(self._requestor)
         self.transfers = TransferService(self._requestor)
         self.payments = PaymentService(self._requestor)
+        self.products = ProductService(self._requestor)
+        self.payment_links = PaymentLinkService(self._requestor)
         self.dedicated_accounts = DedicatedAccountService(self._requestor)
         self.reconciliations = ReconciliationService(self._requestor)
         self.oauth = OAuthService(self._requestor)
@@ -251,8 +262,9 @@ class RayaClient:
     ) -> RayaObject:
         """Una request a cualquier ruta, con la misma autenticación, reintentos y errores.
 
-        Para endpoints que el SDK todavía no tiene: ``client.raw_request("get", "/v1/…")``.
-        ``params`` va en la query y ``body`` en el JSON del POST.
+        Para endpoints que el SDK todavía no tiene: ``client.raw_request("get", "/v1/…")``. El
+        método puede ser ``get``, ``post`` o ``delete``. ``params`` va en la query, y ``body`` (el
+        JSON) e ``idempotency_key``, solo en un POST.
         """
         query = encode_query(params) if params else None
         result = self._requestor.request(

@@ -16,6 +16,7 @@ from rayacash._raya_object import convert_to_raya_object
 from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
+from tests import fixtures_payment_links as links
 from tests import fixtures_psp as psp
 from tests import fixtures_reconciliations as reconciliations
 from tests.fixtures import (
@@ -1169,11 +1170,332 @@ def test_event_hydrates_an_open_amount_payment(event_type: str, payment: dict[st
     assert event.to_dict() == body
 
 
+# --- Links de pago: Product y PaymentLink ---------------------------------------------------------
+
+# Las 10 claves de un producto, en el orden de la API: el mismo objeto al crearlo, en el GET, en la
+# lista y al actualizarlo.
+PRODUCT_KEYS = [
+    "id",
+    "object",
+    "status",
+    "name",
+    "description",
+    "unit_price",
+    "currency",
+    "image_url",
+    "created_at",
+    "archived_at",
+]
+# Las 19 de un link de pago: el mismo objeto al crearlo, en el GET, en la lista, al actualizarlo y
+# al eliminarlo.
+PAYMENT_LINK_KEYS = [
+    "id",
+    "object",
+    "status",
+    "title",
+    "checkout_url",
+    "open_amount",
+    "items",
+    "currency",
+    "promotion",
+    "recurring",
+    "max_quantity",
+    "max_payments",
+    "collect",
+    "after_payment",
+    "sold_out",
+    "paid_count",
+    "paid_amount",
+    "created_at",
+    "deactivated_at",
+]
+PAYMENT_LINK_ITEM_KEYS = ["id", "product", "name", "description", "unit_price", "image_url"]
+PRODUCT_FIXTURES = [links.PRODUCT, links.PRODUCT_WITH_IMAGE, links.PRODUCT_ARCHIVED]
+PAYMENT_LINK_FIXTURES = [
+    links.PAYMENT_LINK,
+    links.PAYMENT_LINK_ORDER,
+    links.PAYMENT_LINK_SUBSCRIPTION,
+    links.PAYMENT_LINK_OPEN_AMOUNT,
+    links.PAYMENT_LINK_INACTIVE,
+]
+
+
+def test_product_and_payment_link_are_registered_by_their_object_name() -> None:
+    for object_name, cls in {
+        "product": rayacash.Product,
+        "payment_link": rayacash.PaymentLink,
+    }.items():
+        assert OBJECT_CLASSES[object_name] is cls
+        assert object_name == cls.OBJECT_NAME
+        assert type(convert_to_raya_object({"object": object_name})) is cls
+    for object_name in ("products", "payment_links", "payment.link", "link"):
+        assert type(convert_to_raya_object({"object": object_name})) is rayacash.RayaObject
+
+
+def test_product_and_payment_link_annotate_the_fields_of_the_api_in_order() -> None:
+    assert fields_of(rayacash.Product) == PRODUCT_KEYS
+    # items no se anota, como en ConnectOrder: link.items es el método items() de dict.
+    assert fields_of(rayacash.PaymentLink) == [key for key in PAYMENT_LINK_KEYS if key != "items"]
+    assert fields_of(rayacash.PaymentLink.Item) == PAYMENT_LINK_ITEM_KEYS
+    assert fields_of(rayacash.PaymentLink.Promotion) == ["name", "buy", "pay"]
+    assert fields_of(rayacash.PaymentLink.Collect) == [
+        "email",
+        "dni",
+        "dni_each",
+        "phone",
+        "address",
+    ]
+    assert fields_of(rayacash.PaymentLink.AfterPayment) == ["type", "message", "url"]
+    for fixture in PRODUCT_FIXTURES:
+        assert list(fixture) == PRODUCT_KEYS
+    for fixture in PAYMENT_LINK_FIXTURES:
+        assert list(fixture) == PAYMENT_LINK_KEYS
+        assert list(fixture["collect"]) == fields_of(rayacash.PaymentLink.Collect)
+        assert list(fixture["after_payment"]) == fields_of(rayacash.PaymentLink.AfterPayment)
+        for item in fixture["items"]:
+            assert list(item) == PAYMENT_LINK_ITEM_KEYS
+
+
+def test_payment_link_fixtures_are_the_examples_of_the_api() -> None:
+    # Ids con el prefijo de cada recurso y 24 letras o números, URLs del Checkout y fechas ISO 8601
+    # en UTC.
+    for prefix, value in (
+        ("prod", links.PRODUCT_ID),
+        ("plink", links.LINK_ID),
+        ("plink", links.ORDER_LINK_ID),
+        ("plink", links.SUBSCRIPTION_LINK_ID),
+        ("plink", links.OPEN_AMOUNT_LINK_ID),
+        ("lit", links.LINK_ITEM_ID),
+    ):
+        assert re.fullmatch(rf"{prefix}_[0-9A-Za-z]{{24}}", value)
+    iso_utc = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
+    for fixture in PAYMENT_LINK_FIXTURES:
+        assert re.fullmatch(r"https://checkout\.raya\.cash/[a-z0-9]{12}", fixture["checkout_url"])
+        assert re.fullmatch(iso_utc, fixture["created_at"])
+        # Inactivo, y solo entonces, con la fecha en que se eliminó.
+        assert (fixture["status"] == "inactive") is (fixture["deactivated_at"] is not None)
+        # Los ítems de un producto son una copia: el nombre y el precio con los que se cobra.
+        for item in fixture["items"]:
+            assert re.fullmatch(r"lit_[0-9A-Za-z]{24}", item["id"])
+    for fixture in PRODUCT_FIXTURES:
+        assert (fixture["status"] == "archived") is (fixture["archived_at"] is not None)
+        assert fixture["currency"] == "ARS"
+    assert links.PAYMENT_LINK["id"] == links.LINK_ID
+    assert links.PAYMENT_LINK["checkout_url"] == links.CHECKOUT_URL
+    assert links.PAYMENT_LINK["items"][0]["product"] == links.PRODUCT["id"] == links.PRODUCT_ID
+    assert links.PAYMENT_LINK["items"][0]["id"] == links.LINK_ITEM_ID
+    # Eliminarlo no le cambia nada más: la misma URL, para volver a activarlo.
+    assert {
+        key: value
+        for key, value in links.PAYMENT_LINK_INACTIVE.items()
+        if value != links.PAYMENT_LINK[key]
+    } == {"status": "inactive", "deactivated_at": "2026-12-24T12:00:00Z"}
+
+
+def test_product_values_stay_as_raw_json_in_their_order() -> None:
+    product = convert_to_raya_object(links.PRODUCT)
+    assert type(product) is rayacash.Product
+    assert list(product) == PRODUCT_KEYS
+    assert (product.unit_price, type(product.unit_price)) == (15000, int)
+    assert (product.image_url, product.archived_at) == (None, None)
+    assert product.to_dict() == links.PRODUCT
+    assert json.loads(json.dumps(product)) == links.PRODUCT
+    assert json.loads(str(product)) == links.PRODUCT
+    assert repr(product).startswith(f"<Product product id={links.PRODUCT_ID} at 0x")
+    archived = convert_to_raya_object(links.PRODUCT_ARCHIVED)
+    assert (archived.status, archived.description, archived.unit_price) == (
+        "archived",
+        None,
+        15000.5,
+    )
+
+
+def test_payment_link_values_stay_as_raw_json_in_their_order() -> None:
+    for fixture in PAYMENT_LINK_FIXTURES:
+        link = convert_to_raya_object(fixture)
+        assert type(link) is rayacash.PaymentLink
+        assert list(link) == PAYMENT_LINK_KEYS
+        assert link.to_dict() == fixture
+        assert json.loads(json.dumps(link)) == fixture
+        assert json.loads(str(link)) == fixture
+        assert repr(link).startswith(f"<PaymentLink payment_link id={fixture['id']} at 0x")
+        # Lo anidado también vuelve a ser dict y list comunes.
+        plain = link.to_dict()
+        assert type(plain["items"]) is list
+        assert all(type(item) is dict for item in plain["items"])
+        assert type(plain["collect"]) is dict
+        assert type(plain["after_payment"]) is dict
+
+
+def test_payment_link_nested_objects_and_items() -> None:
+    link = convert_to_raya_object(links.PAYMENT_LINK_SUBSCRIPTION)
+    # Los ítems se leen con link["items"]: link.items es el método items() de dict.
+    items = link["items"]
+    assert [type(item) for item in items] == [rayacash.PaymentLink.Item] * 2
+    assert [(item.name, item.unit_price) for item in items] == [
+        ("Club de vinos", 30000),
+        ("Club de cafés", 18000),
+    ]
+    assert (items[0].image_url, items[1].image_url) == (links.PRODUCT_IMAGE_URL, None)
+    assert callable(link.items)
+    assert dict(link.items()) == link
+    assert type(link.promotion) is rayacash.PaymentLink.Promotion
+    assert (link.promotion.name, link.promotion.buy, link.promotion.pay) == ("3x2", 3, 2)
+    assert type(link.collect) is rayacash.PaymentLink.Collect
+    assert (link.collect.email, link.collect.dni, link.collect.dni_each) == (True, True, False)
+    assert (link.collect.phone, link.collect.address) == (False, False)
+    assert type(link.after_payment) is rayacash.PaymentLink.AfterPayment
+    assert (link.after_payment.type, link.after_payment.message, link.after_payment.url) == (
+        "message",
+        "¡Bienvenido al club!",
+        None,
+    )
+    assert (link.recurring, link.sold_out, link.open_amount) == (True, False, False)
+    assert (link.max_quantity, link.max_payments) == (6, 100)
+    assert (link.paid_count, link.paid_amount) == (12, 372000)
+
+
+def test_payment_link_nulls() -> None:
+    # Un ítem suelto no tiene product; sin promoción, sin tope y con el mensaje de siempre, None.
+    order = convert_to_raya_object(links.PAYMENT_LINK_ORDER)
+    item = order["items"][0]
+    assert type(item) is rayacash.PaymentLink.Item
+    assert item.product is None
+    assert (item.name, item.unit_price) == ("Pedido 1042", 48500.5)
+    assert order.promotion is None
+    assert (order.after_payment.type, order.after_payment.message, order.after_payment.url) == (
+        "redirect",
+        None,
+        "https://tienda.example.com/pedidos/1042",
+    )
+    link = convert_to_raya_object(links.PAYMENT_LINK)
+    assert link["items"][0].product == links.PRODUCT_ID
+    assert (link.promotion, link.max_payments, link.deactivated_at) == (None, None, None)
+    assert (link.after_payment.message, link.after_payment.url) == (None, None)
+    # Uno de monto abierto no tiene ítems.
+    open_amount = convert_to_raya_object(links.PAYMENT_LINK_OPEN_AMOUNT)
+    assert open_amount.open_amount is True
+    assert open_amount["items"] == []
+
+
+def test_product_and_payment_link_methods_are_not_fields() -> None:
+    # Son métodos: un campo con ese nombre se lee con [].
+    product = convert_to_raya_object({**links.PRODUCT, "modify": "valor"})
+    assert callable(product.modify)
+    assert callable(product.modify_async)
+    assert product["modify"] == "valor"
+    link = convert_to_raya_object({**links.PAYMENT_LINK, "delete": "valor"})
+    assert link["delete"] == "valor"
+    for method in ("modify", "delete", "list_payments"):
+        assert callable(getattr(link, method))
+        assert callable(getattr(link, f"{method}_async"))
+        assert method not in fields_of(rayacash.PaymentLink)
+    # Un producto no se elimina: se archiva.
+    assert not hasattr(rayacash.Product, "delete")
+
+
+def test_product_and_payment_link_update_is_the_one_of_dict() -> None:
+    # Son dicts: update es dict.update (cambia el objeto local y no llama a la API). El de la API es
+    # client.products.update y client.payment_links.update, y en el estilo global, modify.
+    for cls in (rayacash.Product, rayacash.PaymentLink):
+        assert cls.update is dict.update
+        assert "update" not in vars(cls)
+    link = convert_to_raya_object(links.PAYMENT_LINK)
+    link.update({"title": "Otro"})
+    assert link.title == "Otro"
+    assert links.PAYMENT_LINK["title"] == "Remera negra"
+
+
+def test_product_and_payment_link_unknown_fields_and_values_pass() -> None:
+    product_data = {**links.PRODUCT, "status": "draft", "nuevo_campo": {"a": 1}}
+    product = convert_to_raya_object(product_data)
+    assert product.status == "draft"
+    assert product["nuevo_campo"] == {"a": 1}
+    assert product.to_dict() == product_data
+    link_data = {
+        **links.PAYMENT_LINK,
+        "status": "expired",
+        "collect": {**links.PAYMENT_LINK["collect"], "tax_id": True},
+        "after_payment": {"type": "embed", "message": None, "url": None, "html": "x"},
+        "nuevo_campo": 1,
+    }
+    link = convert_to_raya_object(link_data)
+    assert (link.status, link.collect.tax_id, link.after_payment.type) == ("expired", True, "embed")
+    assert link.to_dict() == link_data
+
+
+def test_product_and_payment_link_pickle_copy_and_deepcopy() -> None:
+    link = convert_to_raya_object(links.PAYMENT_LINK_SUBSCRIPTION)
+    restored = pickle.loads(pickle.dumps(link))
+    assert type(restored) is rayacash.PaymentLink
+    assert restored == link
+    assert restored._requestor is None
+    assert type(restored["items"][0]) is rayacash.PaymentLink.Item
+    assert type(restored.promotion) is rayacash.PaymentLink.Promotion
+    deep = copy.deepcopy(link)
+    assert type(deep) is rayacash.PaymentLink
+    deep["items"][0]["name"] = "otro"
+    assert link["items"][0].name == "Club de vinos"
+    assert type(copy.copy(link)) is rayacash.PaymentLink
+    product = convert_to_raya_object(links.PRODUCT)
+    assert type(pickle.loads(pickle.dumps(product))) is rayacash.Product
+    assert type(copy.deepcopy(product)) is rayacash.Product
+
+
+def test_pages_of_products_links_and_payments_of_a_link() -> None:
+    for fixture, cls in (
+        (links.PRODUCT_LIST, rayacash.Product),
+        (links.PAYMENT_LINK_LIST, rayacash.PaymentLink),
+        (links.LINK_PAYMENT_LIST, rayacash.Payment),
+    ):
+        page = convert_to_raya_object(fixture)
+        assert type(page) is rayacash.ListObject
+        assert [type(item) for item in page] == [cls] * 2
+        assert json.loads(json.dumps(page)) == fixture
+
+
+def test_a_payment_of_a_link_is_the_payment_of_always() -> None:
+    # El mismo objeto que cualquier pago: metadata trae el link, el ítem y las unidades (un
+    # número). En uno de un link de monto abierto no hay ítem. external_reference no tiene y
+    # return_url es la página del link.
+    for fixture in (
+        links.LINK_PAYMENT_PENDING,
+        links.LINK_PAYMENT_SUCCEEDED,
+        links.OPEN_AMOUNT_LINK_PAYMENT,
+    ):
+        assert list(fixture) == PAYMENT_KEYS
+    payment = convert_to_raya_object(links.LINK_PAYMENT_SUCCEEDED)
+    assert type(payment) is rayacash.Payment
+    assert type(payment.metadata) is dict
+    assert payment.metadata == {
+        "payment_link": links.LINK_ID,
+        "item": links.LINK_ITEM_ID,
+        "quantity": 1,
+    }
+    assert [type(value) for value in payment.metadata.values()] == [str, str, int]
+    assert payment.description == "Remera negra × 1"
+    assert (payment.external_reference, payment.return_url) == (None, links.CHECKOUT_URL)
+    open_amount = convert_to_raya_object(links.OPEN_AMOUNT_LINK_PAYMENT)
+    assert open_amount.metadata == {"payment_link": links.OPEN_AMOUNT_LINK_ID, "quantity": 1}
+    link = links.PAYMENT_LINK_OPEN_AMOUNT
+    assert (open_amount.description, open_amount.external_reference) == (link["title"], None)
+    assert open_amount.return_url == link["checkout_url"]
+
+
+def test_event_hydrates_a_payment_of_a_link() -> None:
+    event = rayacash.Event.construct_from(links.EVENT_LINK_PAYMENT_SUCCEEDED)
+    assert (event.type, event.livemode) == ("payment.succeeded", True)
+    payment = event.data.object
+    assert type(payment) is rayacash.Payment
+    assert payment.metadata["payment_link"] == links.LINK_ID
+    assert event.to_dict() == links.EVENT_LINK_PAYMENT_SUCCEEDED
+
+
 # --- Cuentas dedicadas: DedicatedAccount y DedicatedAccountTransfer -------------------------------
 
-# Las 14 claves de una cuenta dedicada, en el orden de la API: el mismo objeto al crearla, en el
+# Las 15 claves de una cuenta dedicada, en el orden de la API: el mismo objeto al crearla, en el
 # GET, al cerrarla y en los eventos dedicated_account.created y dedicated_account.closed. Sin id:
-# la identifica su cvu. single_use va justo después de amount.
+# la identifica su cvu. single_use va justo después de amount y expires_at, de created_at.
 DEDICATED_ACCOUNT_KEYS = [
     "cvu",
     "object",
@@ -1187,6 +1509,7 @@ DEDICATED_ACCOUNT_KEYS = [
     "external_reference",
     "metadata",
     "created_at",
+    "expires_at",
     "closed_at",
     "closed_by",
 ]
@@ -1214,6 +1537,7 @@ DEDICATED_ACCOUNT_FIXTURES = [
     dedicated.ACCOUNT_ANY_AMOUNT,
     dedicated.ACCOUNT_SINGLE_USE_ACTIVE,
     dedicated.ACCOUNT_SINGLE_USE_USED,
+    dedicated.ACCOUNT_EXPIRED,
 ]
 DEDICATED_ACCOUNT_TRANSFER_FIXTURES = [
     dedicated.TRANSFER_RECEIVED,
@@ -1282,9 +1606,10 @@ def test_dedicated_account_fixtures_are_the_examples_of_the_api() -> None:
         dedicated.ACCOUNT_CLOSED,
         dedicated.TRANSFER_RETURNED,
         dedicated.ACCOUNT_SINGLE_USE_USED,
+        dedicated.ACCOUNT_EXPIRED,
         dedicated.TRANSFER_SINGLE_USE_RECEIVED,
     ):
-        for key in ("created_at", "closed_at", "returned_at"):
+        for key in ("created_at", "expires_at", "closed_at", "returned_at"):
             if fixture.get(key) is not None:
                 assert re.fullmatch(iso_utc, fixture[key]), key
     # La de un solo uso es otra cuenta (otro CVU de ejemplo y otro alias que no puede existir).
@@ -1365,6 +1690,31 @@ def test_a_single_use_dedicated_account_before_and_after_its_transfer() -> None:
     restored = pickle.loads(pickle.dumps(used))
     assert type(restored) is rayacash.DedicatedAccount
     assert restored.single_use is True
+
+
+def test_dedicated_account_expires_at() -> None:
+    # Justo después de created_at: hasta cuándo el CVU es de la cuenta, en un negocio con
+    # vencimiento. None si no vence.
+    active = convert_to_raya_object(dedicated.ACCOUNT_ACTIVE)
+    assert active.expires_at is None
+    expired = convert_to_raya_object(dedicated.ACCOUNT_EXPIRED)
+    assert type(expired) is rayacash.DedicatedAccount
+    assert list(expired) == DEDICATED_ACCOUNT_KEYS
+    assert re.fullmatch(r"[0-9]{22}", dedicated.EXPIRED_CVU)
+    assert expired.cvu == dedicated.EXPIRED_CVU
+    assert expired.cvu not in (dedicated.CVU, dedicated.SINGLE_USE_CVU)
+    assert (expired.status, expired.closed_by) == ("closed", "expired")
+    assert expired.expires_at == expired.closed_at == "2026-10-31T13:20:05Z"
+    assert expired.to_dict() == dedicated.ACCOUNT_EXPIRED
+    assert vars(rayacash.DedicatedAccount)["__annotations__"]["expires_at"] == "str | None"
+    # En el reenvío de un evento de antes de que la API sumara el campo no viene: no lo inventamos,
+    # y account.get("expires_at") lo lee como None.
+    old = {key: value for key, value in dedicated.ACCOUNT_ACTIVE.items() if key != "expires_at"}
+    account = convert_to_raya_object(old)
+    assert account.get("expires_at") is None
+    with pytest.raises(AttributeError, match="no tiene el campo 'expires_at'"):
+        account.expires_at
+    assert account.to_dict() == old
 
 
 def test_dedicated_account_metadata_keys_are_yours() -> None:

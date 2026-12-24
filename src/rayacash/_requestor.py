@@ -297,11 +297,18 @@ class APIRequestor:
         ``POST /v1/test/payments/:id/simulate_transfer``, y para la conciliación,
         ``POST /v1/reconciliations``: llevan ``Authorization``, pero no les generamos
         ``Idempotency-Key`` porque el servidor no la usa ahí (simular dos veces el mismo pago
-        responde 409 ``PAYMENT_NOT_PENDING``, y una conciliación solo consulta)."""
+        responde 409 ``PAYMENT_NOT_PENDING``, y una conciliación solo consulta).
+
+        Un DELETE va sin body y, como un GET, sin ``Idempotency-Key``: repetirlo deja todo igual,
+        así que se reintenta como un GET."""
         opts = validate_options(options)
         method = method.upper()
-        if method not in ("GET", "POST"):
-            raise ValueError("La API solo acepta GET y POST.")
+        if method not in ("GET", "POST", "DELETE"):
+            raise ValueError("La API solo acepta GET, POST y DELETE.")
+        if method == "GET" and body is not None:
+            raise ValueError("Un GET no lleva body: mandá los filtros en params.")
+        if method == "DELETE" and body is not None:
+            raise ValueError("Un DELETE no lleva body.")
         if not path.startswith("/"):
             raise ValueError("La ruta tiene que empezar con /, como /v1/balance.")
         if "?" in path or "#" in path:

@@ -1,8 +1,8 @@
 """Las cuentas dedicadas: un CVU fijo, solo para un cliente que te paga (``dedicated_account``).
 
-Una ``DedicatedAccount`` no tiene ``id``: la identifica su ``cvu``, que nunca se vuelve a usar.
-``DedicatedAccount.close(cvu)`` desde la clase y ``account.close()`` desde una cuenta la cierran;
-``RayaClient.close()`` es otra cosa: cierra las conexiones del cliente.
+Una ``DedicatedAccount`` no tiene ``id``: la identifica su ``cvu`` (con vencimiento, también su
+``created_at``). ``DedicatedAccount.close(cvu)`` desde la clase y ``account.close()`` desde una
+cuenta la cierran; ``RayaClient.close()`` es otra cosa: cierra las conexiones del cliente.
 """
 
 from __future__ import annotations
@@ -144,7 +144,7 @@ class _CloseAsyncMethod:
 
 
 class DedicatedAccount(RayaObject):
-    """Una cuenta dedicada: un CVU nuevo, solo para un cliente que te paga, con su alias.
+    """Una cuenta dedicada: un CVU solo para un cliente que te paga, con su alias.
 
     La creás con ``client.dedicated_accounts.create(...)`` y le mostrás a tu cliente ``cvu`` y
     ``alias``. Toda transferencia que llega a una cuenta ``active`` (si tiene ``amount``, por
@@ -154,23 +154,27 @@ class DedicatedAccount(RayaObject):
     resolvemos por soporte). Una de un solo uso (``single_use``) acepta una sola transferencia:
     con la primera que aceptamos, la cerramos sola (``closed_by == "single_use"``).
 
-    No tiene ``id``: la identifica su ``cvu``. Es el mismo objeto que llega en los webhooks
-    ``dedicated_account.created`` y ``dedicated_account.closed``: esos eventos, deduplicalos por
-    ``event.id``.
+    No tiene ``id``: la identifica su ``cvu`` (con vencimiento, también su ``created_at``). Es el
+    mismo objeto que llega en los webhooks ``dedicated_account.created`` y
+    ``dedicated_account.closed``: esos eventos, deduplicalos por ``event.id``.
     """
 
     OBJECT_NAME = "dedicated_account"
 
     _plain_fields: ClassVar[frozenset[str]] = frozenset({"metadata"})
 
-    #: El CVU: 22 dígitos, como texto. Identifica la cuenta y nunca se vuelve a usar.
+    #: El CVU: 22 dígitos, como texto. No se reusa, tampoco después de cerrarla, salvo que tu
+    #: negocio tenga vencimiento: después de ``expires_at`` puede pasar a otra cuenta tuya. Con
+    #: vencimiento, una cuenta la identifican su ``cvu`` y su ``created_at``.
     cvu: str
     object: Literal["dedicated_account"]
     #: El alias del CVU, en minúsculas: el que pediste o uno que generamos. ``None`` solo si no
-    #: pediste uno y no lo pudimos registrar (mostrá solo el CVU). Cerrarla no lo libera.
+    #: pediste uno y no lo pudimos registrar (mostrá solo el CVU). No se reusa, tampoco después
+    #: de cerrarla, salvo que tu negocio tenga vencimiento: después de ``expires_at`` puede pasar
+    #: a otra cuenta tuya.
     alias: str | None
-    #: El titular que ve quien transfiere: el nombre de tu negocio de Configuración › Negocio
-    #: (``RAYA CASH`` si no tenías uno o no lo pudimos usar al crearla). No cambia después.
+    #: El titular que ve quien transfiere: tu nombre comercial cuando creaste la cuenta. No
+    #: cambia después.
     holder_name: str
     #: ``active`` (recibe) o ``closed`` (cerrada: lo que llega se devuelve). Es un string abierto:
     #: pueden sumarse valores.
@@ -192,14 +196,22 @@ class DedicatedAccount(RayaObject):
     metadata: dict[str, str]
     #: Cuándo la creaste (ISO 8601 en UTC), como ``"2026-10-24T13:05:12Z"``.
     created_at: str
+    #: Hasta cuándo el CVU es de esta cuenta (ISO 8601 en UTC), si tu negocio tiene vencimiento;
+    #: ``None`` si no (también en las que creás con ``alias``, que no vencen). Si a esa hora sigue
+    #: ``active``, la cerramos, con ``closed_by`` en ``expired``. Después, su CVU y su alias pueden
+    #: pasar a otra cuenta tuya que crees sin ``alias``. Puede cambiar, si cambia el vencimiento de
+    #: tu negocio: el vigente es el que devuelve ``retrieve()``. Un evento de antes de que la API
+    #: sumara este campo no lo trae: leelo con ``account.get("expires_at")``.
+    expires_at: str | None
     #: Cuándo se cerró (ISO 8601 en UTC), o ``None``.
     closed_at: str | None
-    #: Quién la cerró: ``account`` (vos), ``raya`` (nosotros) o ``single_use`` (era de un solo uso
-    #: y aceptamos su transferencia). ``None`` si está ``active``. Es un string abierto: pueden
-    #: sumarse valores.
+    #: Quién la cerró: ``account`` (vos), ``raya`` (nosotros), ``single_use`` (era de un solo uso
+    #: y aceptamos su transferencia) o ``expired`` (venció: seguía ``active`` a su ``expires_at`` y
+    #: la cerramos). ``None`` si está ``active``. Es un string abierto: pueden sumarse valores.
     closed_by: str | None
 
-    #: La cierra para siempre: ``DedicatedAccount.close(cvu)`` o ``account.close()``.
+    #: La cierra para siempre: ``DedicatedAccount.close(cvu)`` o ``account.close()``. Si ya venció,
+    #: no la cierres por su CVU: cerrarías la que hoy lo tiene.
     close = _CloseMethod()
     close_async = _CloseAsyncMethod()
 

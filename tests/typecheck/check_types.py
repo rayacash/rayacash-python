@@ -17,7 +17,9 @@ from rayacash._dedicated_account_service import DedicatedAccountService
 from rayacash._identity_verification_service import IdentityService, IdentityVerificationService
 from rayacash._invoice_service import InvoiceService
 from rayacash._merchant_service import MerchantService
+from rayacash._payment_link_service import PaymentLinkService
 from rayacash._payment_service import PaymentService
+from rayacash._product_service import ProductService
 from rayacash._psp_service import (
     PspBalanceService,
     PspCustomerService,
@@ -861,6 +863,276 @@ async def merchants_calls_that_do_not_type(
     rayacash.Merchant.update("mch_x", name="x")  # type: ignore[arg-type]
 
 
+def products_style(client: rayacash.RayaClient) -> None:
+    # Los servicios cuelgan del cliente y tienen nombre, aunque (como los demás) no se exportan.
+    assert_type(client.products, ProductService)
+
+    product = client.products.create(
+        name="Remera negra",
+        unit_price=Decimal("15000.50"),
+        description="Algodón peinado, talle único.",
+        image_url="https://tienda.example.com/remera-negra.jpg",
+        idempotency_key="k",
+    )
+    assert_type(product, rayacash.Product)
+    assert_type(product.id, str)
+    assert_type(product.object, Literal["product"])
+    assert_type(product.status, rayacash.ProductStatus)
+    assert_type(product.status, Literal["active", "archived"])
+    assert_type(product.name, str)
+    assert_type(product.description, Optional[str])
+    assert_type(product.unit_price, float)
+    assert_type(product.currency, str)
+    assert_type(product.image_url, Optional[str])
+    assert_type(product.created_at, str)
+    assert_type(product.archived_at, Optional[str])
+
+    products = client.products
+    # unit_price acepta los mismos tipos que un monto de Connect.
+    assert_type(products.create(name="x", unit_price=15000), rayacash.Product)
+    assert_type(products.create(name="x", unit_price=15000.5), rayacash.Product)
+    assert_type(products.create(name="x", unit_price="15000.50"), rayacash.Product)
+    assert_type(products.create(name="x", unit_price=1, image_url=None), rayacash.Product)
+    assert_type(products.retrieve("prod_x"), rayacash.Product)
+    assert_type(products.retrieve("prod_x", options={"timeout": 10}), rayacash.Product)
+    page = products.list(status="active", limit=100, cursor="c")
+    assert_type(page, rayacash.ListObject[rayacash.Product])
+    assert_type(page.data, list[rayacash.Product])
+    for item in page.auto_paging_iter():
+        assert_type(item, rayacash.Product)
+    assert_type(products.list(), rayacash.ListObject[rayacash.Product])
+    assert_type(products.update("prod_x", unit_price="16500"), rayacash.Product)
+    # "" borra la descripción o la imagen.
+    assert_type(products.update("prod_x", description="", image_url=""), rayacash.Product)
+    assert_type(products.update("prod_x", status="archived", idempotency_key="u"), rayacash.Product)
+    assert_type(products.update("prod_x"), rayacash.Product)
+
+    # Desde un producto, con el RayaClient del que vino. update es el de dict: el de la API es
+    # modify.
+    assert_type(product.modify(unit_price=16500), rayacash.Product)
+    assert_type(product.modify(status="active", idempotency_key="m"), rayacash.Product)
+    assert_type(product.update({"name": "x"}), None)
+
+
+def payment_links_style(client: rayacash.RayaClient) -> None:
+    assert_type(client.payment_links, PaymentLinkService)
+
+    link = client.payment_links.create(
+        items=[
+            {"product": "prod_x"},
+            {"name": "Pedido 1042", "unit_price": Decimal("48500.50"), "description": "Remeras"},
+        ],
+        title="Remeras",
+        open_amount=False,
+        promotion={"buy": 3, "pay": 2, "name": "3x2"},
+        recurring=False,
+        max_quantity=3,
+        max_payments=100,
+        collect={"email": True},
+        after_payment={"type": "redirect", "url": "https://tienda.example.com/gracias"},
+        idempotency_key="k",
+    )
+    assert_type(link, rayacash.PaymentLink)
+    assert_type(link.id, str)
+    assert_type(link.object, Literal["payment_link"])
+    assert_type(link.status, rayacash.PaymentLinkStatus)
+    assert_type(link.status, Literal["active", "inactive"])
+    assert_type(link.title, str)
+    assert_type(link.checkout_url, str)
+    assert_type(link.open_amount, bool)
+    assert_type(link.currency, str)
+    assert_type(link.promotion, Optional[rayacash.PaymentLink.Promotion])
+    if link.promotion is not None:
+        assert_type(link.promotion.name, str)
+        assert_type(link.promotion.buy, int)
+        assert_type(link.promotion.pay, int)
+    assert_type(link.recurring, bool)
+    assert_type(link.max_quantity, int)
+    assert_type(link.max_payments, Optional[int])
+    assert_type(link.collect, rayacash.PaymentLink.Collect)
+    assert_type(link.collect.email, bool)
+    assert_type(link.collect.dni_each, bool)
+    assert_type(link.after_payment, rayacash.PaymentLink.AfterPayment)
+    assert_type(link.after_payment.type, Literal["message", "redirect"])
+    assert_type(link.after_payment.message, Optional[str])
+    assert_type(link.after_payment.url, Optional[str])
+    assert_type(link.sold_out, bool)
+    assert_type(link.paid_count, int)
+    assert_type(link.paid_amount, float)
+    assert_type(link.created_at, str)
+    assert_type(link.deactivated_at, Optional[str])
+    item: rayacash.PaymentLink.Item = link["items"][0]  # link.items es dict.items()
+    assert_type(item.id, str)
+    assert_type(item.product, Optional[str])
+    assert_type(item.name, str)
+    assert_type(item.description, Optional[str])
+    assert_type(item.unit_price, float)
+    assert_type(item.image_url, Optional[str])
+
+    payment_links = client.payment_links
+    assert_type(payment_links.create(items=[{"product": "prod_x"}]), rayacash.PaymentLink)
+    # También una lista que ya tenés armada, con ítems de un solo tipo de valor.
+    items = [{"product": "prod_x"}, {"product": "prod_y"}]
+    assert_type(payment_links.create(items=items), rayacash.PaymentLink)
+    assert_type(payment_links.create(title="Donación", open_amount=True), rayacash.PaymentLink)
+    assert_type(payment_links.retrieve("plink_x"), rayacash.PaymentLink)
+    page = payment_links.list(status="active", limit=100, cursor="c")
+    assert_type(page, rayacash.ListObject[rayacash.PaymentLink])
+    assert_type(page.data, list[rayacash.PaymentLink])
+    for each in page.auto_paging_iter():
+        assert_type(each, rayacash.PaymentLink)
+    assert_type(
+        payment_links.update(
+            "plink_x", title="x", max_quantity=2, collect={"dni": True}, status="active"
+        ),
+        rayacash.PaymentLink,
+    )
+    # max_payments: un número, o "" para sacarle el tope.
+    assert_type(payment_links.update("plink_x", max_payments=50), rayacash.PaymentLink)
+    assert_type(payment_links.update("plink_x", max_payments=""), rayacash.PaymentLink)
+    assert_type(payment_links.update("plink_x"), rayacash.PaymentLink)
+    assert_type(payment_links.delete("plink_x"), rayacash.PaymentLink)
+    assert_type(payment_links.delete("plink_x", options={"timeout": 10}), rayacash.PaymentLink)
+    # Los pagos de un link: el Payment de siempre.
+    payments = payment_links.list_payments("plink_x", status="succeeded", limit=100, cursor="c")
+    assert_type(payments, rayacash.ListObject[rayacash.Payment])
+    for payment in payments.auto_paging_iter():
+        assert_type(payment, rayacash.Payment)
+
+    # Desde un link, con el RayaClient del que vino. update es el de dict: el de la API es modify.
+    assert_type(link.modify(max_payments="", status="active"), rayacash.PaymentLink)
+    assert_type(link.modify(title="x", idempotency_key="m"), rayacash.PaymentLink)
+    assert_type(link.delete(), rayacash.PaymentLink)
+    assert_type(link.list_payments(), rayacash.ListObject[rayacash.Payment])
+    assert_type(link.list_payments(status="refunded"), rayacash.ListObject[rayacash.Payment])
+    assert_type(link.update({"title": "x"}), None)
+
+    assert_type(client.raw_request("delete", "/v1/payment_links/plink_x"), rayacash.RayaObject)
+
+
+async def payment_links_async_style(
+    client: rayacash.RayaClient, product: rayacash.Product, link: rayacash.PaymentLink
+) -> None:
+    products = client.products
+    assert_type(await products.create_async(name="x", unit_price=1), rayacash.Product)
+    assert_type(await products.retrieve_async("prod_x"), rayacash.Product)
+    product_page = await products.list_async(status="archived")
+    assert_type(product_page, rayacash.ListObject[rayacash.Product])
+    async for item in product_page.auto_paging_iter():
+        assert_type(item, rayacash.Product)
+    assert_type(await products.update_async("prod_x", description=""), rayacash.Product)
+    assert_type(await product.modify_async(status="archived"), rayacash.Product)
+
+    payment_links = client.payment_links
+    assert_type(
+        await payment_links.create_async(items=[{"product": "prod_x"}], idempotency_key="k"),
+        rayacash.PaymentLink,
+    )
+    assert_type(await payment_links.retrieve_async("plink_x"), rayacash.PaymentLink)
+    page = await payment_links.list_async(status="inactive")
+    assert_type(page, rayacash.ListObject[rayacash.PaymentLink])
+    async for each in page.auto_paging_iter():
+        assert_type(each, rayacash.PaymentLink)
+    assert_type(await page.next_page_async(), rayacash.ListObject[rayacash.PaymentLink])
+    assert_type(await payment_links.update_async("plink_x", max_payments=""), rayacash.PaymentLink)
+    assert_type(await payment_links.delete_async("plink_x"), rayacash.PaymentLink)
+    payments = await payment_links.list_payments_async("plink_x", status="pending")
+    assert_type(payments, rayacash.ListObject[rayacash.Payment])
+    assert_type(await link.modify_async(status="active"), rayacash.PaymentLink)
+    assert_type(await link.delete_async(), rayacash.PaymentLink)
+    assert_type(await link.list_payments_async(), rayacash.ListObject[rayacash.Payment])
+    assert_type(
+        await client.raw_request_async("delete", "/v1/payment_links/plink_x"), rayacash.RayaObject
+    )
+
+
+def payment_links_global_style() -> None:
+    product = rayacash.Product.create(name="x", unit_price=15000)
+    assert_type(product, rayacash.Product)
+    assert_type(rayacash.Product.retrieve("prod_x"), rayacash.Product)
+    assert_type(rayacash.Product.list(status="active"), rayacash.ListObject[rayacash.Product])
+    assert_type(rayacash.Product.modify("prod_x", unit_price=1), rayacash.Product)
+    assert_type(product.modify(description=""), rayacash.Product)
+    assert_type(rayacash.Product.construct_from({"object": "product"}), rayacash.Product)
+
+    link = rayacash.PaymentLink.create(items=[{"product": "prod_x"}])
+    assert_type(link, rayacash.PaymentLink)
+    assert_type(rayacash.PaymentLink.retrieve("plink_x"), rayacash.PaymentLink)
+    assert_type(
+        rayacash.PaymentLink.list(status="active", limit=10),
+        rayacash.ListObject[rayacash.PaymentLink],
+    )
+    assert_type(
+        rayacash.PaymentLink.modify("plink_x", max_payments="", idempotency_key="m"),
+        rayacash.PaymentLink,
+    )
+    assert_type(rayacash.PaymentLink.delete("plink_x"), rayacash.PaymentLink)
+    assert_type(
+        rayacash.PaymentLink.list_payments("plink_x", limit=10),
+        rayacash.ListObject[rayacash.Payment],
+    )
+    assert_type(link.delete(), rayacash.PaymentLink)
+    assert_type(
+        rayacash.PaymentLink.construct_from({"object": "payment_link"}), rayacash.PaymentLink
+    )
+
+
+async def payment_links_global_async_style() -> None:
+    product = rayacash.Product
+    assert_type(await product.create_async(name="x", unit_price="1.5"), rayacash.Product)
+    assert_type(await product.retrieve_async("prod_x"), rayacash.Product)
+    assert_type(await product.list_async(), rayacash.ListObject[rayacash.Product])
+    assert_type(await product.modify_async("prod_x", name="x"), rayacash.Product)
+    link = rayacash.PaymentLink
+    assert_type(await link.create_async(title="x", open_amount=True), rayacash.PaymentLink)
+    assert_type(await link.retrieve_async("plink_x"), rayacash.PaymentLink)
+    assert_type(await link.list_async(), rayacash.ListObject[rayacash.PaymentLink])
+    assert_type(await link.modify_async("plink_x", title="x"), rayacash.PaymentLink)
+    assert_type(await link.delete_async("plink_x"), rayacash.PaymentLink)
+    assert_type(await link.list_payments_async("plink_x"), rayacash.ListObject[rayacash.Payment])
+
+
+async def payment_links_calls_that_do_not_type(
+    client: rayacash.RayaClient, product: rayacash.Product, link: rayacash.PaymentLink
+) -> None:
+    # Lo que nunca puede andar no tipa: un alta sin lo obligatorio o con un monto que no es un
+    # monto, un estado que no existe, un max_payments que no es un número ni "", lo que no se
+    # actualiza (los ítems, la promoción), una clave en el DELETE, el objeto entero en vez de su id
+    # y el update de dict usado como el de la API. mypy exige que cada ignore haga falta
+    # (warn_unused_ignores, de --strict).
+    products = client.products
+    products.create(name="x")  # type: ignore[call-arg]
+    products.create(name="x", unit_price=[1])  # type: ignore[arg-type]
+    products.create(name="x", unit_price=1, status="active")  # type: ignore[call-arg]
+    products.create(name="x", unitPrice=1)  # type: ignore[call-arg]
+    products.list(status="inactive")  # type: ignore[arg-type]
+    products.update("prod_x", status="inactive")  # type: ignore[arg-type]
+    products.update("prod_x", currency="ARS")  # type: ignore[call-arg]
+    products.retrieve("prod_x", idempotency_key="k")  # type: ignore[call-arg]
+    products.delete("prod_x")  # type: ignore[attr-defined]
+    product.modify("prod_x")  # type: ignore[call-arg]
+    rayacash.Product.update("prod_x", name="x")  # type: ignore[arg-type]
+
+    payment_links = client.payment_links
+    payment_links.create(items={"product": "prod_x"})  # type: ignore[arg-type]
+    payment_links.create(items=["prod_x"])  # type: ignore[list-item]
+    payment_links.create(collect=["email"])  # type: ignore[arg-type]
+    payment_links.create(maxPayments=1)  # type: ignore[call-arg]
+    payment_links.create(metadata={"pedido": "1042"})  # type: ignore[call-arg]
+    payment_links.list(status="archived")  # type: ignore[arg-type]
+    payment_links.update("plink_x", max_payments="100")  # type: ignore[arg-type]
+    payment_links.update("plink_x", items=[])  # type: ignore[call-arg]
+    payment_links.update("plink_x", promotion={"buy": 2, "pay": 1})  # type: ignore[call-arg]
+    payment_links.delete("plink_x", idempotency_key="k")  # type: ignore[call-arg]
+    payment_links.delete(link)  # type: ignore[arg-type]
+    payment_links.list_payments("plink_x", status="active")  # type: ignore[arg-type]
+    link.delete("plink_x")  # type: ignore[call-arg, arg-type]
+    link.modify(max_payments="100")  # type: ignore[arg-type]
+    rayacash.PaymentLink.delete()  # type: ignore[call-arg]
+    rayacash.PaymentLink.update("plink_x", title="x")  # type: ignore[arg-type]
+    await payment_links.update_async("plink_x", recurring=True)  # type: ignore[call-arg]
+
+
 def sandbox_style(client: rayacash.RayaClient, event: rayacash.Event) -> None:
     # Los servicios tienen nombre, aunque (como los demás) no se exportan desde rayacash.
     assert_type(client.test_helpers, SandboxHelpersService)
@@ -968,6 +1240,7 @@ def dedicated_accounts_style(client: rayacash.RayaClient, event: rayacash.Event)
     assert_type(account.external_reference, Optional[str])
     assert_type(account.metadata, dict[str, str])
     assert_type(account.created_at, str)
+    assert_type(account.expires_at, Optional[str])
     assert_type(account.closed_at, Optional[str])
     # closed_by también es un string abierto: account, raya, single_use y los que se sumen.
     assert_type(account.closed_by, Optional[str])

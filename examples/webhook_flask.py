@@ -32,7 +32,12 @@ def raya_webhook() -> tuple[str, int]:
 
     if event.type == "payment.succeeded":
         payment = event.data.object
-        print(f"Pagaron el pedido {payment['external_reference']}: entregalo.")
+        # Un pago de un link de pago trae el id del link en metadata y external_reference en None.
+        link_id = payment["metadata"].get("payment_link")
+        if link_id is not None:
+            print(f"Pagaron el link {link_id}: entregá su pedido.")
+        else:
+            print(f"Pagaron el pedido {payment['external_reference']}: entregalo.")
     elif event.type == "payment.failed":
         print("Transfirieron de menos: devolvemos el dinero solos. No entregues el pedido.")
     elif event.type == "transfer.received":

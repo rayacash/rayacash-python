@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import importlib.util
+import inspect
+import json
 import re
+import sys
+from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,10 +20,14 @@ import rayacash
 from tests import fixtures_dedicated_accounts as dedicated
 from tests import fixtures_facturador as facturador
 from tests import fixtures_merchants as merchants
+from tests import fixtures_payment_links as links
 from tests import fixtures_reconciliations as reconciliations
+from tests.fixtures import EVENT_PAYMENT_SUCCEEDED, WEBHOOK_SECRET
+from tests.helpers import MockAPI
 
 ROOT = Path(__file__).resolve().parent.parent
 README = (ROOT / "README.md").read_text(encoding="utf-8")
+EXAMPLES_URL = "https://github.com/rayacash/rayacash-python/blob/master/examples"
 BLOCKS = re.findall(r"```python\n(.*?)```", README, flags=re.DOTALL)
 
 
@@ -55,6 +65,21 @@ def test_the_imports_of_each_example_go_together(index: int) -> None:
     # secciones que dejaría isort.
     header = _import_header(BLOCKS[index])
     assert all(line.strip() for line in header), "\n".join(header)
+
+
+def test_the_readme_links_work_on_pypi() -> None:
+    # El README es también la página del paquete en PyPI, que deja los enlaces relativos apuntando
+    # adentro de pypi.org: van absolutos, salvo los de la misma página, y los del repo llevan a
+    # algo que existe.
+    targets = re.findall(r"\]\(([^)\s]+)\)", README)
+    assert [target for target in targets if not re.match(r"https://|#", target)] == []
+    repo = "https://github.com/rayacash/rayacash-python/"
+    paths = [target[len(repo) :] for target in targets if target.startswith(repo)]
+    assert "blob/master/CHANGELOG.md" in paths
+    for path in paths:
+        kind, branch, name = path.split("/", 2)
+        assert branch == "master", path
+        assert (ROOT / name).is_dir() if kind == "tree" else (ROOT / name).is_file(), path
 
 
 def test_the_readme_covers_raya_connect() -> None:
@@ -485,21 +510,21 @@ MERCHANT_ERROR_CODES = ("MERCHANT_NOT_FOUND", "MERCHANT_STATUS_CONFLICT", "DESCR
 
 
 def test_the_readme_covers_merchants() -> None:
-    # Va entre «Paginación» y «Cuentas dedicadas» (son pagos: client.payments.merchants), con su
+    # Va entre «Paginación» y «Links de pago» (son pagos: client.payments.merchants), con su
     # entrada en el índice y en «Antes de empezar».
     contents = README[README.index("## Contenido\n") : README.index("## Antes de empezar\n")]
     assert (
         "- [Paginación](#paginación)\n- [Merchants](#merchants)\n"
-        "- [Cuentas dedicadas](#cuentas-dedicadas)\n"
+        "- [Links de pago](#links-de-pago)\n"
     ) in contents
     assert (
         README.index("\n## Paginación\n")
         < README.index("\n## Merchants\n")
-        < README.index("\n## Cuentas dedicadas\n")
+        < README.index("\n## Links de pago\n")
     )
     before = README[README.index("## Antes de empezar\n") : README.index("## Instalación\n")]
     assert "Ver [Merchants](#merchants)." in before
-    section = README[README.index("## Merchants\n") : README.index("## Cuentas dedicadas\n")]
+    section = README[README.index("## Merchants\n") : README.index("## Links de pago\n")]
     assert "https://raya.cash/api/payments/merchants" in section
     assert "`client.payments.merchants` existe desde la 1.5.0." in section
     # El flujo, en orden: alta → cobrar a su nombre → consultar y listar → cambiar el descriptor →
@@ -610,7 +635,7 @@ MERCHANT_SOURCES = (
 def test_the_merchants_docs_never_name_the_bank() -> None:
     # El descriptor lo verificamos nosotros: el banco solo aparece donde quien paga ve el nombre
     # («su banco o billetera»), y DESCRIPTOR_REJECTED se cita con el mensaje literal de la API.
-    section = README[README.index("## Merchants\n") : README.index("## Cuentas dedicadas\n")]
+    section = README[README.index("## Merchants\n") : README.index("## Links de pago\n")]
     texts = {"README.md#merchants": section}
     texts.update({path: (ROOT / path).read_text(encoding="utf-8") for path in MERCHANT_SOURCES})
     for name, text in texts.items():
@@ -705,6 +730,13 @@ def test_the_sources_do_not_name_other_providers() -> None:
     assert competitor not in README.lower()
 
 
+def test_the_sources_do_not_name_the_files_of_the_api() -> None:
+    # Los comentarios de src/ salen con el paquete: dicen «la API», no en qué archivo suyo está
+    # cada cosa.
+    for path in sorted((ROOT / "src" / "rayacash").glob("*.py")):
+        assert not re.search(r"\w/\w+\.py\b", path.read_text(encoding="utf-8")), path.name
+
+
 def test_the_offline_testing_example_runs() -> None:
     (block,) = [b for b in BLOCKS if "httpx.MockTransport" in b]
     exec(compile(block, "README.md", "exec"), {})  # no sale a la red: usa MockTransport
@@ -756,6 +788,127 @@ def test_examples_compile(path: Path) -> None:
     compile(path.read_text(encoding="utf-8"), str(path), "exec")
 
 
+def _load_example(name: str) -> ModuleType:
+    """Un módulo de examples/, sin llamar a la API: main() solo corre como script."""
+    spec = importlib.util.spec_from_file_location(name, ROOT / "examples" / f"{name}.py")
+    assert spec is not None
+    assert spec.loader is not None
+    example = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(example)
+    return example
+
+
+# --- Los ejemplos de webhooks ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def webhook_example(
+    api: MockAPI, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[str], Callable[[dict[str, Any]], int]]:
+    """Un ejemplo de webhooks listo para recibir eventos: le entrega cada uno, bien firmado, y
+    devuelve el status que responde. El CI no instala los frameworks: van de mentira, con lo poco
+    que usa cada ejemplo."""
+
+    def fake(name: str, **attributes: Any) -> None:
+        module = ModuleType(name)
+        vars(module).update(attributes)
+        monkeypatch.setitem(sys.modules, name, module)
+
+    app = SimpleNamespace(post=lambda path: lambda view: view)
+    current = SimpleNamespace()  # en Flask, la request es global
+    fake("flask", Flask=lambda name: app, request=current)
+    fake(
+        "fastapi",
+        FastAPI=lambda: app,
+        HTTPException=Exception,
+        Request=object,
+        Response=SimpleNamespace,
+    )
+    fake(
+        "django.http",
+        HttpRequest=object,
+        HttpResponse=SimpleNamespace,
+        HttpResponseBadRequest=SimpleNamespace,
+    )
+    fake("django.views.decorators.csrf", csrf_exempt=lambda view: view)
+    fake("django.views.decorators.http", require_POST=lambda view: view)
+    monkeypatch.setenv("RAYA_WEBHOOK_SECRET", WEBHOOK_SECRET)
+    raya = api.client()
+    monkeypatch.setattr(rayacash, "RayaClient", lambda: raya)
+
+    def load(name: str) -> Callable[[dict[str, Any]], int]:
+        view = _load_example(name).raya_webhook
+
+        def deliver(event: dict[str, Any]) -> int:
+            body = json.dumps(event).encode()
+            headers = {
+                "Raya-Signature": rayacash.WebhookSignature.generate_header(body, WEBHOOK_SECRET)
+            }
+            status: int
+            if name == "webhook_flask":
+                current.get_data, current.headers = (lambda: body), headers
+                _, status = view()
+            elif name == "webhook_fastapi":
+
+                async def read() -> bytes:
+                    return body
+
+                request = SimpleNamespace(body=read, headers=headers)
+                status = asyncio.run(view(request)).status_code
+            else:
+                status = view(SimpleNamespace(body=body, headers=headers)).status
+            return status
+
+        return deliver
+
+    return load
+
+
+@pytest.mark.parametrize("name", ["webhook_flask", "webhook_fastapi", "webhook_django"])
+def test_the_webhook_examples_know_the_payments_of_a_link(
+    name: str,
+    api: MockAPI,
+    webhook_example: Callable[[str], Callable[[dict[str, Any]], int]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # El pago de un link trae external_reference en None: dicen de qué link es, no «el pedido None».
+    deliver = webhook_example(name)
+    for event in (links.EVENT_LINK_PAYMENT_SUCCEEDED, EVENT_PAYMENT_SUCCEEDED):
+        if name == "webhook_fastapi":  # consulta el pago antes de entregar
+            api.add(200, event["data"]["object"])
+        assert deliver(event) == 200
+    assert capsys.readouterr().out.splitlines() == [
+        f"Pagaron el link {links.LINK_ID}: entregá su pedido.",
+        f"Pagaron el pedido {EVENT_PAYMENT_SUCCEEDED['data']['object']['external_reference']}: "
+        "entregalo.",
+    ]
+    assert api.pending == 0
+
+
+def test_the_webhook_examples_process_each_event_once(
+    api: MockAPI,
+    webhook_example: Callable[[str], Callable[[dict[str, Any]], int]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # El mismo evento puede llegar más de una vez. (El de Django dice dónde guardarlo: en tu base.)
+    event = links.EVENT_LINK_PAYMENT_SUCCEEDED
+    delivered = [f"Pagaron el link {links.LINK_ID}: entregá su pedido."]
+    deliver = webhook_example("webhook_flask")
+    assert [deliver(event), deliver(event)] == [200, 200]
+    assert capsys.readouterr().out.splitlines() == delivered
+    # El de FastAPI consulta el pago: si la consulta falla, el evento no queda como procesado, y
+    # cuando se lo volvemos a mandar lo entrega.
+    deliver = webhook_example("webhook_fastapi")
+    api.add_error(503, "API_UNAVAILABLE")
+    with pytest.raises(rayacash.APIError):
+        deliver(event)
+    assert capsys.readouterr().out == ""
+    api.add(200, event["data"]["object"])
+    assert [deliver(event), deliver(event)] == [200, 200]
+    assert capsys.readouterr().out.splitlines() == delivered
+    assert len(api.requests) == 2
+
+
 DEDICATED_ACCOUNT_ERROR_CODES = ("DEDICATED_ACCOUNT_NOT_FOUND", "ALIAS_UNAVAILABLE")
 DEDICATED_ACCOUNT_EVENT_TYPES = (
     "dedicated_account.created",
@@ -786,15 +939,15 @@ DEDICATED_ACCOUNTS_NO_SENSITIVE_DATA_NOTE = (
 
 
 def test_the_readme_covers_dedicated_accounts() -> None:
-    # Va justo después de «Merchants» y antes de «Conciliación» (y de «Raya Connect»), con su
+    # Va justo después de «Links de pago» y antes de «Conciliación» (y de «Raya Connect»), con su
     # entrada en el índice y el último ítem de «Antes de empezar».
     contents = README[README.index("## Contenido\n") : README.index("## Antes de empezar\n")]
     assert (
-        "- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n"
+        "- [Links de pago](#links-de-pago)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n"
         "- [Conciliación](#conciliación)\n- [Raya Connect](#raya-connect)\n"
     ) in contents
     assert (
-        README.index("\n## Merchants\n")
+        README.index("\n## Links de pago\n")
         < README.index("\n## Cuentas dedicadas\n")
         < README.index("\n## Conciliación\n")
         < README.index("\n## Raya Connect\n")
@@ -804,11 +957,12 @@ def test_the_readme_covers_dedicated_accounts() -> None:
     assert items[-1].startswith(
         f"{len(items)}. **Para darle un CVU fijo a cada cliente que te paga:**"
     )
-    # Lo que hace falta es el negocio configurado: API_NOT_ENABLED va solo entre los errores de la
-    # sección, nunca en este ítem ni en la presentación.
+    # Lo que hace falta es el negocio configurado, con su nombre comercial: API_NOT_ENABLED va solo
+    # entre los errores de la sección, nunca en este ítem ni en la presentación.
     assert items[-1].endswith(
-        "(si no, crear una cuenta dedicada da `MERCHANT_NOT_CONFIGURED`). "
-        "Ver [Cuentas dedicadas](#cuentas-dedicadas)."
+        "tu negocio configurado y con su nombre comercial aprobado, como para cobrar (si no, crear "
+        "una cuenta dedicada da `MERCHANT_NOT_CONFIGURED` o, si solo falta el nombre comercial, "
+        "`BUSINESS_NAME_REQUIRED`). Ver [Cuentas dedicadas](#cuentas-dedicadas)."
     )
     assert "API_NOT_ENABLED" not in items[-1]
     section = README[README.index("## Cuentas dedicadas\n") : README.index("## Conciliación\n")]
@@ -857,7 +1011,8 @@ def test_the_readme_covers_dedicated_accounts() -> None:
         'code == "BANK_UNAVAILABLE"',
         "la cuenta puede haberse creado: reintentá más tarde con la misma `idempotency_key` "
         "(está en `error.idempotency_key`), nunca con otra",
-        "`account.holder_name`",
+        "`account.holder_name` es el titular que ve quien transfiere: tu nombre comercial cuando "
+        "creaste la cuenta. No cambia después.",
         "(si no se puede devolver, la resolvemos por soporte)",
         "No hay un listado: los webhooks son el registro de lo que aceptamos y devolvemos.",
         "Deduplicá cada transferencia por `event.data.object.id` (`dat_…`) y los demás eventos "
@@ -878,9 +1033,17 @@ def test_the_readme_covers_dedicated_accounts() -> None:
         '`error.data["limit"] == "daily"`',
         'code == "TEMPORARILY_UNAVAILABLE"',
         'code == "DESTINATION_NOT_SUPPORTED"',
-        'code == "MERCHANT_NOT_CONFIGURED"',
+        "Crear una necesita tu negocio configurado y con su nombre comercial aprobado: si no, "
+        '`PermissionDeniedError` con `code == "MERCHANT_NOT_CONFIGURED"` o, si solo falta el '
+        'nombre comercial, `code == "BUSINESS_NAME_REQUIRED"`.',
         'code == "SANDBOX_NOT_SUPPORTED"',
-        "[`examples/cuentas_dedicadas.py`](examples/cuentas_dedicadas.py)",
+        # Con vencimiento, el CVU y el alias pueden pasar a otra cuenta.
+        "El CVU y su alias no se reusan, salvo que tu negocio tenga vencimiento: después de "
+        "`expires_at` pueden pasar a otra cuenta tuya.",
+        "una cuenta la identifican su `cvu` y su `created_at`",
+        "si ya venció, no la cierres por su CVU: cerrarías la que hoy lo tiene.",
+        'a su `expires_at` (`closed_by` es `"expired"`)',
+        '`"expired"` si venció: seguía `active` a su `expires_at` y la cerramos',
     ):
         assert text in section, text
     # Sin nota de datos personales (la de `payer` está en «Seguridad»): la lista termina en los
@@ -888,7 +1051,7 @@ def test_the_readme_covers_dedicated_accounts() -> None:
     assert not re.search(r"datos? personal", section, flags=re.IGNORECASE)
     assert section.endswith(
         '`code == "SANDBOX_NOT_SUPPORTED"`.\n\nHay un ejemplo completo en '
-        "[`examples/cuentas_dedicadas.py`](examples/cuentas_dedicadas.py).\n\n"
+        f"[`examples/cuentas_dedicadas.py`]({EXAMPLES_URL}/cuentas_dedicadas.py).\n\n"
     )
     assert own_errors.endswith('`code == "SANDBOX_NOT_SUPPORTED"`.')
     for reason in (
@@ -1047,6 +1210,48 @@ def test_the_dedicated_accounts_docs_never_say_they_are_enabled_account_by_accou
         assert "dedicada" in flat, name  # el recorte es el correcto
         for phrase in DEDICATED_ACCOUNTS_NEVER_SAY + DEDICATED_ACCOUNTS_NO_SENSITIVE_DATA_NOTE:
             assert phrase not in flat, (name, phrase)
+
+
+def test_the_dedicated_accounts_docs_say_when_a_cvu_is_reused() -> None:
+    # Con vencimiento, el CVU y el alias pueden pasar a otra cuenta después de expires_at: nadie
+    # promete un CVU que nunca usó nadie ni que no se vuelve a usar. Y el titular es siempre tu
+    # nombre comercial. (Las entradas publicadas del CHANGELOG no se tocan.)
+    texts = {
+        "README.md#cuentas-dedicadas": README[
+            README.index("## Cuentas dedicadas\n") : README.index("## Conciliación\n")
+        ]
+    }
+    texts.update(
+        {path: (ROOT / path).read_text(encoding="utf-8") for path in DEDICATED_ACCOUNT_SOURCES}
+    )
+    flat = {
+        name: " ".join(re.sub(r"\n\s*#:", " ", text).split()).replace("``", "`")
+        for name, text in texts.items()
+    }
+    for name, text in flat.items():
+        for phrase in ("nunca usó nadie", "vuelve a usar", "vuelven a usar", "CVU nuevo"):
+            assert phrase not in text, (name, phrase)
+        assert "raya cash" not in text.lower().replace("raya.cash", ""), name
+    reused = "salvo que tu negocio tenga vencimiento: después de `?expires_at`?"
+    closing = "cerrarías la que hoy lo tiene"
+    for name in (
+        "README.md#cuentas-dedicadas",
+        "src/rayacash/_dedicated_account.py",
+        "src/rayacash/_dedicated_account_service.py",
+        "examples/cuentas_dedicadas.py",
+    ):
+        assert re.search(reused, flat[name]), name
+        assert closing in flat[name], name
+    # Quién la cerró, con expired, y lo que necesita create.
+    assert (
+        "`expired` (venció: seguía `active` a su `expires_at` y la cerramos)"
+        in flat["src/rayacash/_dedicated_account.py"]
+    )
+    assert (
+        "Necesita tu negocio configurado y con su nombre comercial aprobado: si no, "
+        '`PermissionDeniedError` con `code == "MERCHANT_NOT_CONFIGURED"` o, si solo falta el '
+        'nombre comercial, `"BUSINESS_NAME_REQUIRED"`.'
+    ) in flat["src/rayacash/_dedicated_account_service.py"]
 
 
 def test_the_dedicated_accounts_example_warns_that_it_creates_a_real_cvu() -> None:
@@ -1389,8 +1594,8 @@ def test_the_readme_covers_reconciliations() -> None:
     # La sección cierra con el ejemplo completo, en un párrafo aparte.
     assert section.endswith(
         "probala con la clave secreta de tu cuenta (`raya_sk_live_…`).\n\nHay un ejemplo completo "
-        "en [`examples/conciliar_una_transferencia.py`](examples/conciliar_una_transferencia.py)."
-        "\n\n"
+        "en [`examples/conciliar_una_transferencia.py`]"
+        f"({EXAMPLES_URL}/conciliar_una_transferencia.py).\n\n"
     )
     # Estilo global, Idempotencia (el tercer POST sin clave), Sandbox (todavía no) y Seguridad.
     global_style = README[README.index("## Estilo global\n") : README.index("## Async\n")]
@@ -1667,3 +1872,736 @@ def test_the_changelog_covers_reconciliations() -> None:
         assert text in entry, text
     for status in RECONCILIATION_STATUSES:
         assert f"`{status}`" in entry, status
+
+
+# --- Links de pago: la sección del README, el ejemplo y el CHANGELOG ------------------------------
+
+PAYMENT_LINK_METHODS = (
+    ("products", "create", "POST /v1/products"),
+    ("products", "retrieve", "GET /v1/products/:id"),
+    ("products", "list", "GET /v1/products"),
+    ("products", "update", "POST /v1/products/:id"),
+    ("payment_links", "create", "POST /v1/payment_links"),
+    ("payment_links", "retrieve", "GET /v1/payment_links/:id"),
+    ("payment_links", "list", "GET /v1/payment_links"),
+    ("payment_links", "update", "POST /v1/payment_links/:id"),
+    ("payment_links", "delete", "DELETE /v1/payment_links/:id"),
+    ("payment_links", "list_payments", "GET /v1/payment_links/:id/payments"),
+)
+# Lo que lee quien integra los links de pago, además de su sección del README y de su entrada del
+# CHANGELOG.
+PAYMENT_LINK_SOURCES = (
+    "src/rayacash/_product.py",
+    "src/rayacash/_product_service.py",
+    "src/rayacash/_payment_link.py",
+    "src/rayacash/_payment_link_service.py",
+    "examples/links_de_pago.py",
+)
+# Lo que pide collect: dónde se ve y que no viaja, en una línea.
+COLLECT_NOTE = "**Los ves en Negocios › Links de pago: no llegan por la API ni por los webhooks.**"
+
+
+def _payment_links_section() -> str:
+    return README[README.index("## Links de pago\n") : README.index("## Cuentas dedicadas\n")]
+
+
+def _changelog_1_8_0() -> str:
+    """La entrada de la 1.8.0: los links de pago, DELETE, los 5 códigos y expires_at."""
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    return changelog[changelog.index("## 1.8.0\n") : changelog.index("\n## 1.7.0\n")]
+
+
+def _payment_links_docs() -> dict[str, str]:
+    """Todo lo que lee quien integra los links de pago, sin cortes de línea."""
+    texts = {
+        "README.md#links-de-pago": _payment_links_section(),
+        "CHANGELOG.md (1.8.0)": _changelog_1_8_0(),
+    }
+    texts.update({path: (ROOT / path).read_text(encoding="utf-8") for path in PAYMENT_LINK_SOURCES})
+    return {name: " ".join(text.split()) for name, text in texts.items()}
+
+
+def _signature(method: Callable[..., Any]) -> str:
+    """Los parámetros como los escribe la tabla de métodos: ``id, *, options=None``."""
+    parts: list[str] = []
+    for name, parameter in inspect.signature(method).parameters.items():
+        if parameter.kind is inspect.Parameter.KEYWORD_ONLY and "*" not in parts:
+            parts.append("*")
+        required = parameter.default is inspect.Parameter.empty
+        parts.append(name if required else f"{name}={parameter.default!r}")
+    return ", ".join(parts)
+
+
+def _sent(api: MockAPI) -> list[tuple[str, str, Any]]:
+    """Cada request: el método, la ruta con su query y el JSON del body (None si no lleva)."""
+    return [
+        (
+            request.method,
+            request.url.raw_path.decode(),
+            json.loads(request.content) if request.content else None,
+        )
+        for request in api.requests
+    ]
+
+
+def test_the_readme_covers_payment_links(client: rayacash.RayaClient) -> None:
+    # Va justo después de «Merchants» y antes de «Cuentas dedicadas», con su entrada en el índice y
+    # en la presentación. No suma un ítem a «Antes de empezar»: es el de cobrar, que ahora pide
+    # también el nombre comercial.
+    contents = README[README.index("## Contenido\n") : README.index("## Antes de empezar\n")]
+    assert (
+        "- [Merchants](#merchants)\n- [Links de pago](#links-de-pago)\n"
+        "- [Cuentas dedicadas](#cuentas-dedicadas)\n"
+    ) in contents
+    assert (
+        README.index("\n## Merchants\n")
+        < README.index("\n## Links de pago\n")
+        < README.index("\n## Cuentas dedicadas\n")
+    )
+    assert "([Links de pago](#links-de-pago))" in README[: README.index("## Contenido\n")]
+    before = README[README.index("## Antes de empezar\n") : README.index("## Instalación\n")]
+    (item,) = [line for line in before.split("\n") if "**Para cobrar:**" in line]
+    for text in (
+        "con su nombre comercial aprobado",
+        "crear un pago o un [link de pago](#links-de-pago) da `MERCHANT_NOT_CONFIGURED`",
+        "si solo falta el nombre comercial, `BUSINESS_NAME_REQUIRED`",
+    ):
+        assert text in item, text
+    section = _payment_links_section()
+    # El flujo, en orden: crear el producto → crear el link → compartir su checkout_url → un link
+    # por pedido → payment.succeeded con metadata["payment_link"] → eliminar → volver a activar →
+    # listar sus pagos.
+    steps = section[section.index("El flujo:") :]
+    flow = [
+        "client.products.create(",
+        'client.payment_links.create(items=[{"product": product.id}])',
+        "print(link.checkout_url)",
+        '"name": "Pedido 1042"',
+        "max_quantity=1,",
+        "max_payments=1,",
+        'event.type == "payment.succeeded"',
+        'payment.metadata.get("payment_link")',
+        "client.payment_links.delete(link.id)",
+        'client.payment_links.update(link.id, status="active")',
+        "client.payment_links.list_payments(",
+        "client.products.update(",
+    ]
+    positions = [steps.index(step) for step in flow]
+    assert positions == sorted(positions)
+    for step in flow:
+        assert any(step in block for block in BLOCKS), step
+    for text in (
+        "https://raya.cash/api/payment-links",
+        "Van con tu clave secreta. `client.products` y `client.payment_links` existen desde la "
+        "1.8.0.",
+        "[Negocios › Links de pago](https://raya.cash/dashboard/checkout)",
+        # La imagen es la de nuestro CDN, cuando la procesamos. Si no la pudimos usar, no hay aviso.
+        "la URL `https://` pública de un JPG o un PNG de hasta 5 MB, que la responda sin "
+        "redirecciones",
+        "`product.image_url` es `None` hasta que la procesamos",
+        "Si no la pudimos usar no te avisamos: el producto queda sin imagen (o con la anterior).",
+        "La `checkout_url` no vence y es la misma para todos los que te paguen.",
+        "si hay varios, quien paga elige uno, con su cantidad",
+        "No pongas nada interno: puede verse en la vista previa al compartirlo.",
+        "En una suscripción, las cuotas no cuentan.",
+        "Un ítem suelto queda solo en ese link: no crea un producto ni lleva imagen.",
+        "`max_payments=1` (se agota con el primer pago)",
+        "`link.sold_out` es `True` y nadie más puede empezar a pagarlo",
+        # Te pueden pagar dos veces, y la página la ve cualquiera.
+        "\n- **Te pueden pagar dos veces el mismo link,** también con `max_payments=1`: por "
+        "ejemplo, si alguien transfiere, cancela en la página y vuelve a pagar.",
+        "si llega otro `payment.succeeded` del mismo link con otro `id` de pago, reembolsá ese "
+        "pago.",
+        "`sold_out` no quiere decir pagado (también está en `True` mientras alguien está pagando): "
+        "esperá `payment.succeeded` o mirá `paid_count`.",
+        "\n- **La página del link es pública:** cualquiera que tenga la URL ve el nombre, la "
+        "descripción y el precio, y los buscadores la pueden mostrar. No pongas datos personales "
+        "de tu cliente.",
+        # Los datos que pide collect, en una línea.
+        COLLECT_NOTE,
+        # El pago de un link: metadata, con quantity en número. Uno expired puede ser uno que
+        # canceló quien iba a pagar.
+        "con el webhook `payment.succeeded` ([Webhooks](#webhooks))",
+        "no viene en un link de monto abierto",
+        "es un número, no un texto); su `external_reference` es `None`.",
+        "los que no se pagaron a tiempo o canceló quien iba a pagar (`expired`; si lo canceló y su "
+        "transferencia llega igual antes de `expires_at`, pasa a `succeeded`)",
+        "no confirma que pagó: esperá el webhook",
+        # Eliminar apaga: no borra nada.
+        "Eliminar un link lo apaga, no borra nada",
+        "los que ya estaban empezados se acreditan igual",
+        "las suscripciones que ya tenía siguen",
+        "Eliminar uno que ya está `inactive` lo devuelve como está.",
+        "`paid_count` y `paid_amount`, sin los reembolsados",
+        # Lo que cambia en un producto cambia en sus links; lo que no se cambia en un link.
+        "cambian en todos los links que lo tienen, también en los que ya compartiste",
+        "de `collect` cambian solo las claves que mandás y `after_payment` se reemplaza entero.",
+        "Los ítems, la promoción, `recurring` y `open_amount` no se cambian: creá uno nuevo.",
+        # Los dos nombres que ya son de dict.
+        "En las clases es `modify`, nunca `update`",
+        '**Los ítems se leen con `link["items"]`**',
+        # "" borra y None no viaja.
+        '**`""` borra un valor y `None` no viaja:** al actualizar, `description=""` e '
+        '`image_url=""` se los sacan a un producto y `max_payments=""` deja un link sin tope.',
+        "`delete` no lleva: repetirlo deja todo igual, así que el SDK lo reintenta solo, como un "
+        "GET.",
+        "`product` es el `id`, no el `Product`",
+        "`items[0].unit_price`",
+        '`code == "MERCHANT_NOT_CONFIGURED"` (qué falta, en `error.data["missing"]`) o, si solo '
+        'falta el nombre comercial, `code == "BUSINESS_NAME_REQUIRED"`, y no cambia nada.',
+        "Si llegaste a un máximo (también si volvés a activar un link o le cambiás la imagen a un "
+        'producto), `UnprocessableEntityError` con `code == "LIMIT_EXCEEDED"`',
+        'cuánto es, en `error.data["max"]`.',
+        '`"items[0].product"`',
+        '`code == "SANDBOX_NOT_SUPPORTED"`',
+    ):
+        assert text in section, text
+    assert section.count("no llegan por la API ni por los webhooks") == 1
+    for code in links.ERROR_MESSAGES:
+        assert f"`{code}`" in section, code
+    for limit in links.LIMIT_MESSAGES:
+        assert f'`"{limit}"`' in section, limit
+    for option in ("title", "max_quantity", "max_payments", "promotion", "collect"):
+        assert f"\n- **`{option}`:**" in section, option
+    for option in ("recurring=True", "open_amount=True"):
+        assert f"\n- **`{option}`:**" in section, option
+    for row in (
+        "| Link `active` | Se puede pagar, salvo que esté `sold_out` o que tu negocio se quede sin "
+        "nombre comercial aprobado. |",
+        "| Link `inactive` | ",
+        "| Producto `active` | ",
+        "| Producto `archived` | ",
+    ):
+        assert row in section, row
+    # La tabla de métodos, con la firma de cada uno.
+    for service, method, endpoint in PAYMENT_LINK_METHODS:
+        signature = _signature(getattr(getattr(client, service), method))
+        row = f"| `client.{service}.{method}({signature})` | `{endpoint}` |"
+        assert row in section, row
+    table = [line for line in section.split("\n") if line.startswith("| `client.")]
+    assert len(table) == len(PAYMENT_LINK_METHODS)
+    # La sección cierra con el ejemplo completo, en un párrafo aparte.
+    assert section.endswith(
+        "\n\nHay un ejemplo completo en [`examples/links_de_pago.py`]"
+        f"({EXAMPLES_URL}/links_de_pago.py).\n\n"
+    )
+    # Sin precios.
+    assert not re.search(r"\$\s?\d|\bARS\s?\d|\bUSD\s?\d", section)
+
+
+def test_the_rest_of_the_readme_knows_payment_links() -> None:
+    def part(start: str, end: str) -> str:
+        return README[README.index(f"\n## {start}\n") : README.index(f"\n## {end}\n")]
+
+    global_style = part("Estilo global", "Async")
+    assert (
+        "`rayacash.Product.create/retrieve/list/modify(...)` y "
+        "`rayacash.PaymentLink.create/retrieve/list/modify/delete/list_payments(...)` "
+        "([Links de pago](#links-de-pago))"
+    ) in global_style
+    assert "los que creás con `client.payment_links`" in part("Monto abierto", "Idempotencia")
+    idempotency = part("Idempotencia", "Reintentos y timeouts")
+    assert ("(`products.create` y `update`, `payment_links.create` y `update`)") in idempotency
+    assert (
+        "\n- `payment_links.delete` ([Links de pago](#links-de-pago)) tampoco lleva: es un DELETE, "
+        "y repetirlo deja todo igual.\n"
+    ) in idempotency
+    assert (
+        "El SDK reintenta solo lo que es seguro reintentar: los GET y los DELETE, que podés "
+        "repetir sin riesgo, y los POST, siempre con la misma `Idempotency-Key`:"
+    ) in part("Reintentos y timeouts", "Paginación")
+    webhooks = part("Webhooks", "Sandbox")
+    (bullet,) = [line for line in webhooks.split("\n") if "[link de pago](#links-de-pago)" in line]
+    for key in links.LINK_PAYMENT_METADATA:
+        assert f"`{key}`" in bullet, key
+    assert '`payment.metadata.get("payment_link")`, que es `None` en los demás pagos' in bullet
+    # En un sandbox todavía no están: entre los que responden SANDBOX_NOT_SUPPORTED, una sola vez.
+    sandbox = part("Sandbox", "Tests de tu integración")
+    (missing,) = [line for line in sandbox.split("\n") if "**Todavía no está disponible" in line]
+    listed = missing[: missing.index("SANDBOX_NOT_SUPPORTED")]
+    assert "los links de pago (`client.products` y `client.payment_links`)" in listed
+    assert sandbox.count("links de pago") == 1
+    # raw_request acepta los tres métodos, con body e idempotency_key solo en un POST.
+    advanced = part("Configuración avanzada", "Seguridad")
+    (raw_request,) = [line for line in advanced.split("\n") if "client.raw_request(" in line]
+    for request in ('"get", "/v1/…", params=…', '"post", "/v1/…", body=…', '"delete", "/v1/…"'):
+        assert f"`client.raw_request({request})`" in raw_request, request
+    assert "`body` e `idempotency_key`, solo en un POST" in raw_request
+
+
+def test_the_errors_table_covers_the_new_codes() -> None:
+    # Los 5 códigos de la 1.8.0, cada uno al final de los de su fila, en el orden del catálogo, y
+    # qué hacer con los que no se explican solos.
+    errors = README[README.index("## Errores\n") : README.index("## Webhooks\n")]
+    rows = {
+        cells[0]: cells
+        for cells in (line.split(" | ") for line in errors.split("\n") if line.startswith("| `"))
+    }
+    for name, codes in (
+        ("NotFoundError", ["PRODUCT_NOT_FOUND", "PAYMENT_LINK_NOT_FOUND"]),
+        ("PermissionDeniedError", ["BUSINESS_NAME_REQUIRED", "CONNECTED_ACCOUNT_NAME_REQUIRED"]),
+        ("ConflictError", ["PRODUCT_ARCHIVED"]),
+    ):
+        (cells,) = [cells for key, cells in rows.items() if key.startswith(f"| `{name}`")]
+        listed = re.findall(r"`([A-Z_]+)`", cells[2])
+        assert listed[-len(codes) :] == codes, name
+    denied = rows["| `PermissionDeniedError`"][3]
+    assert "`BUSINESS_NAME_REQUIRED`: tu negocio todavía no tiene un nombre comercial" in denied
+    assert "`CONNECTED_ACCOUNT_NAME_REQUIRED`: lo mismo, pero de la cuenta conectada" in denied
+    connect = README[README.index("\n## Raya Connect\n") : README.index("\n## Identidad\n")]
+    assert (
+        "Lo que sí necesita es su nombre comercial aprobado, el titular del CVU que ve quien "
+        "paga: sin él, crear un pago a su nombre da `PermissionDeniedError` con "
+        '`code == "CONNECTED_ACCOUNT_NAME_REQUIRED"`'
+    ) in connect
+    conflict = rows["| `ConflictError`"][3]
+    assert "`PRODUCT_ARCHIVED`: ese producto está archivado" in conflict
+    assert '(`error.data["field"]` dice cuál, como `"items[0].product"`)' in conflict
+    unprocessable = rows["| `UnprocessableEntityError`"][3]
+    for limit in links.LIMIT_MESSAGES:
+        assert f'`"{limit}"`' in unprocessable, limit
+
+
+def test_the_readme_payment_links_examples_run(
+    api: MockAPI, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Los bloques de la sección, en orden y como un solo programa, contra el servidor falso: mandan
+    # lo que dicen y muestran lo que prometen sus comentarios.
+    order_link = links.PAYMENT_LINK_ORDER
+    for status, response in (
+        (201, links.PRODUCT),
+        (201, links.PAYMENT_LINK),
+        (201, order_link),
+        (200, {**order_link, "status": "inactive", "deactivated_at": "2026-12-24T12:00:00Z"}),
+        (200, order_link),
+        (200, links.page_of([links.LINK_PAYMENT_SUCCEEDED])),
+        (200, {**links.PRODUCT, "unit_price": 16500, "description": None}),
+        (200, links.PRODUCT_ARCHIVED),
+        (200, {**order_link, "max_payments": 100}),
+        (200, {**order_link, "max_payments": None}),
+    ):
+        api.add(status, response)
+    product_key = "0e6f3a52-9b1c-4d27-8f05-3c7a1e94b6d8"
+    order_key = "91fb4214-f098-4f78-83db-b3e819ae000e"
+    saved: list[str] = []
+    fulfilled: list[tuple[str, str, float]] = []
+    program: dict[str, Any] = {
+        "articulo": SimpleNamespace(product_idempotency_key=product_key),
+        "order": SimpleNamespace(link_idempotency_key=order_key, save_payment_link=saved.append),
+        "event": rayacash.Event.construct_from(links.EVENT_LINK_PAYMENT_SUCCEEDED),
+        "fulfill_order_of_link": lambda *args: fulfilled.append(args),
+    }
+    raya = api.client()
+    monkeypatch.setattr(rayacash, "RayaClient", lambda: raya)
+    for block in re.findall(r"```python\n(.*?)```", _payment_links_section(), flags=re.DOTALL):
+        exec(compile(block, "README.md", "exec"), program)
+    assert api.pending == 0
+    product_path = f"/v1/products/{links.PRODUCT_ID}"
+    order_path = f"/v1/payment_links/{links.ORDER_LINK_ID}"
+    assert _sent(api) == [
+        (
+            "POST",
+            "/v1/products",
+            {
+                "name": "Remera negra",
+                "unit_price": 15000,
+                "description": "Algodón peinado, talle único.",
+                "image_url": "https://tienda.example.com/remera-negra.jpg",
+            },
+        ),
+        ("POST", "/v1/payment_links", {"items": [{"product": links.PRODUCT_ID}]}),
+        (
+            "POST",
+            "/v1/payment_links",
+            {
+                "items": [
+                    {
+                        "name": "Pedido 1042",
+                        "unit_price": 48500.5,
+                        "description": "3 remeras y envío",
+                    }
+                ],
+                "max_quantity": 1,
+                "max_payments": 1,
+                "collect": {"email": True, "phone": True, "address": True},
+                "after_payment": {
+                    "type": "redirect",
+                    "url": "https://tienda.example.com/pedidos/1042",
+                },
+            },
+        ),
+        ("DELETE", order_path, None),
+        ("POST", order_path, {"status": "active"}),
+        ("GET", f"{order_path}/payments?status=succeeded&limit=100", None),
+        ("POST", product_path, {"unit_price": 16500, "description": ""}),
+        ("POST", product_path, {"status": "archived"}),
+        ("POST", order_path, {"max_payments": 100, "collect": {"email": True}}),
+        ("POST", order_path, {"max_payments": ""}),
+    ]
+    keys = [request.headers.get("Idempotency-Key") for request in api.requests]
+    assert (keys[0], keys[2]) == (product_key, order_key)
+    assert [key is None for key in keys] == [request.method != "POST" for request in api.requests]
+    payment = links.LINK_PAYMENT_SUCCEEDED
+    assert capsys.readouterr().out.splitlines() == [
+        links.PRODUCT_ID,
+        links.LINK_ID,
+        links.CHECKOUT_URL,
+        "inactive",
+        f"active {order_link['checkout_url']}",
+        f"{payment['id']} {payment['amount']} 1",
+    ]
+    assert saved == [links.ORDER_LINK_ID]
+    assert fulfilled == [(links.LINK_ID, payment["id"], payment["amount_received"])]
+
+
+@pytest.fixture
+def run_links_example(
+    api: MockAPI, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> Callable[..., list[str]]:
+    """Corre examples/links_de_pago.py como script, contra el servidor falso, y devuelve lo que
+    muestra."""
+    example = _load_example("links_de_pago")
+
+    def run(*args: str) -> list[str]:
+        raya = api.client()
+        with monkeypatch.context() as patch:
+            patch.setattr(rayacash, "RayaClient", lambda: raya)
+            patch.setattr(sys, "argv", ["links_de_pago.py", *args])
+            example.main()
+        assert api.pending == 0
+        return capsys.readouterr().out.splitlines()
+
+    return run
+
+
+def test_the_payment_links_example_runs(
+    api: MockAPI, run_links_example: Callable[..., list[str]]
+) -> None:
+    api.add(201, links.PRODUCT)
+    assert run_links_example("producto", "Remera negra", "15000.50") == [
+        f"Producto {links.PRODUCT_ID}: Remera negra, $15000",
+        f"Creá su link con: python examples/links_de_pago.py link {links.PRODUCT_ID}",
+    ]
+    api.add(201, links.PAYMENT_LINK)
+    shown = [
+        f"Link {links.LINK_ID} (active): Remera negra",
+        "- Remera negra: $15000",
+        f"Compartilo: {links.CHECKOUT_URL}",
+    ]
+    assert run_links_example("link", links.PRODUCT_ID) == shown
+    api.add(201, links.PAYMENT_LINK_ORDER)
+    assert run_links_example("pedido", "1042", "48500.50") == [
+        f"Link {links.ORDER_LINK_ID} (active): Pedido 1042",
+        "- Pedido 1042: $48500.5",
+        "Compartilo: https://checkout.raya.cash/pqrstuvwxyz2",
+    ]
+    # Listar los links y sus pagos recorre todas las páginas.
+    api.add(200, links.page_of([links.PAYMENT_LINK_ORDER], next_cursor=links.NEXT_CURSOR))
+    api.add(200, links.page_of([links.PAYMENT_LINK_SUBSCRIPTION]))
+    assert run_links_example("listar") == [
+        f"{links.ORDER_LINK_ID} Pedido 1042: 0 pagos, $0",
+        f"{links.SUBSCRIPTION_LINK_ID} Club de vinos y 1 más: 12 pagos, $372000",
+    ]
+    api.add(200, links.page_of([links.LINK_PAYMENT_SUCCEEDED, links.OPEN_AMOUNT_LINK_PAYMENT]))
+    paid, open_amount = links.LINK_PAYMENT_SUCCEEDED, links.OPEN_AMOUNT_LINK_PAYMENT
+    assert run_links_example("pagos", links.LINK_ID) == [
+        f"{paid['id']}: ${paid['amount_received']} (1 de {links.LINK_ITEM_ID})",
+        f"{open_amount['id']}: ${open_amount['amount_received']} (1 de monto abierto)",
+    ]
+    api.add(200, links.PAYMENT_LINK_INACTIVE)
+    assert run_links_example("eliminar", links.LINK_ID) == [
+        f"Link {links.LINK_ID}: inactive (2026-12-24T12:00:00Z)"
+    ]
+    api.add(200, links.PAYMENT_LINK)
+    assert run_links_example("activar", links.LINK_ID) == shown
+    link_path = f"/v1/payment_links/{links.LINK_ID}"
+    assert _sent(api) == [
+        ("POST", "/v1/products", {"name": "Remera negra", "unit_price": 15000.5}),
+        ("POST", "/v1/payment_links", {"items": [{"product": links.PRODUCT_ID}]}),
+        (
+            "POST",
+            "/v1/payment_links",
+            {
+                "items": [{"name": "Pedido 1042", "unit_price": 48500.5}],
+                "max_quantity": 1,
+                "max_payments": 1,
+                "collect": {"email": True, "phone": True},
+            },
+        ),
+        ("GET", "/v1/payment_links?status=active&limit=100", None),
+        ("GET", f"/v1/payment_links?status=active&limit=100&cursor={links.NEXT_CURSOR}", None),
+        ("GET", f"{link_path}/payments?status=succeeded&limit=100", None),
+        ("DELETE", link_path, None),
+        ("POST", link_path, {"status": "active"}),
+    ]
+    # Sin un comando, la ayuda: no llama a la API.
+    count = len(api.requests)
+    docstring = "\n".join(run_links_example())
+    assert len(api.requests) == count
+    for text in (
+        "ATENCIÓN: crea links reales.",
+        "SANDBOX_NOT_SUPPORTED",
+        "MERCHANT_NOT_CONFIGURED o BUSINESS_NAME_REQUIRED",
+    ):
+        assert text in docstring, text
+    for command in ("producto", "link", "pedido", "listar", "pagos", "eliminar", "activar"):
+        assert f"python examples/links_de_pago.py {command}" in docstring, command
+
+
+@pytest.mark.parametrize(
+    ("args", "status", "code", "message", "data", "expected"),
+    [
+        (
+            ("producto", "Remera negra", "15000.555"),
+            400,
+            "PARAMETER_INVALID",
+            links.UNIT_PRICE_INVALID_MESSAGE,
+            {"field": "unit_price"},
+            f"No se pudo crear: {links.UNIT_PRICE_INVALID_MESSAGE} (unit_price)",
+        ),
+        (
+            ("producto", "Remera negra", "15000"),
+            422,
+            "LIMIT_EXCEEDED",
+            links.LIMIT_MESSAGES["products"],
+            {"limit": "products", "max": 500},
+            f"No se pudo (LIMIT_EXCEEDED): {links.LIMIT_MESSAGES['products']}",
+        ),
+        (
+            ("link", links.PRODUCT_ID),
+            404,
+            "PRODUCT_NOT_FOUND",
+            links.ERROR_MESSAGES["PRODUCT_NOT_FOUND"],
+            {"field": "items[0].product"},
+            "No se creó (PRODUCT_NOT_FOUND): No encontramos ese producto. "
+            "{'field': 'items[0].product'}",
+        ),
+        (
+            ("link", links.PRODUCT_ID),
+            409,
+            "PRODUCT_ARCHIVED",
+            links.ERROR_MESSAGES["PRODUCT_ARCHIVED"],
+            {"field": "items[0].product"},
+            "No se creó (PRODUCT_ARCHIVED): Ese producto está archivado. Volvé a activarlo o usá "
+            "otro. {'field': 'items[0].product'}",
+        ),
+        (
+            ("pedido", "1042", "48500.50"),
+            403,
+            "BUSINESS_NAME_REQUIRED",
+            links.BUSINESS_NAME_REQUIRED_MESSAGE,
+            links.BUSINESS_NAME_REQUIRED_DATA,
+            "Completá tu negocio en https://raya.cash/dashboard/settings/business y reintentá.",
+        ),
+        (
+            ("activar", links.LINK_ID),
+            422,
+            "LIMIT_EXCEEDED",
+            links.LIMIT_MESSAGES["payment_links"],
+            {"limit": "payment_links", "max": 10000},
+            f"No se pudo (LIMIT_EXCEEDED): {links.LIMIT_MESSAGES['payment_links']}",
+        ),
+        (
+            ("pagos", links.LINK_ID),
+            404,
+            "PAYMENT_LINK_NOT_FOUND",
+            links.ERROR_MESSAGES["PAYMENT_LINK_NOT_FOUND"],
+            None,
+            f"{links.LINK_ID} no es uno de tus links (PAYMENT_LINK_NOT_FOUND).",
+        ),
+    ],
+    ids=[
+        "producto-PARAMETER_INVALID",
+        "producto-LIMIT_EXCEEDED",
+        "link-PRODUCT_NOT_FOUND",
+        "link-PRODUCT_ARCHIVED",
+        "pedido-BUSINESS_NAME_REQUIRED",
+        "activar-LIMIT_EXCEEDED",
+        "pagos-PAYMENT_LINK_NOT_FOUND",
+    ],
+)
+def test_the_payment_links_example_explains_each_error(
+    api: MockAPI,
+    run_links_example: Callable[..., list[str]],
+    args: tuple[str, ...],
+    status: int,
+    code: str,
+    message: str,
+    data: dict[str, Any] | None,
+    expected: str,
+) -> None:
+    # Una línea que dice qué pasó, sin un traceback y sin repetir la request.
+    api.add_error(status, code, message, data)
+    assert run_links_example(*args) == [expected]
+    assert len(api.requests) == 1
+
+
+def test_the_payment_links_example_handles_its_payments(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Un payment.succeeded de un link, por su metadata["payment_link"]; cada evento, una sola vez.
+    example = _load_example("links_de_pago")
+    of_a_link = links.EVENT_LINK_PAYMENT_SUCCEEDED
+    payment = of_a_link["data"]["object"]
+    without_link = {
+        **of_a_link,
+        "id": "evt_2Bc7Rk4Tz9Mw6Xq1Ln8Vd3Hj",
+        "data": {"object": {**payment, "metadata": {}}},
+    }
+    created = {**of_a_link, "id": "evt_5Wd8Lp3Yc7Kf2Zs9Gt4Nb6Rm", "type": "payment.created"}
+    events = [rayacash.Event.construct_from(data) for data in (of_a_link, without_link, created)]
+    processed: set[str] = set()
+    for event in events + events:
+        example.handle_event(event, processed)
+    assert capsys.readouterr().out.splitlines() == [
+        f"Pago {payment['id']}: ${payment['amount_received']} del link {links.LINK_ID}",
+        f"Pago {payment['id']}: no es de un link",
+    ]
+    assert processed == {of_a_link["id"], without_link["id"]}
+
+
+def test_the_payment_links_docs_never_name_internals() -> None:
+    # Ni la entidad que emite los CVUs, ni cómo los guardamos, ni los interruptores, ni cuántas
+    # requests se pueden hacer o cuántos links, productos o imágenes se pueden tener (eso lo dice
+    # error.data["max"]). La pantalla del dashboard se llama como en el menú: Negocios › Links de
+    # pago.
+    texts = _payment_links_docs()
+    internal = ("pool", "interruptor", "piloto", "philidor", "coinag", "coelsa", "30718257073")
+    for name, flat in texts.items():
+        assert re.search(r"payment_link|products", flat), name  # el recorte es el correcto
+        for word in (*internal, "banco", "enabled"):
+            assert word not in flat.lower(), (name, word)
+        assert "Checkout ›" not in flat, name
+        assert not re.search(r"\d+\s*(?:por|/)\s*(?:minuto|hora|día|min\b)", flat), name
+        assert not re.search(r"\b(?:10[.,]?000|1[.,]?000|500 productos)\b", flat), name
+    # El guard funciona: 100000 es el máximo de max_payments y no un tope de la cuenta.
+    assert "100000" in texts["src/rayacash/_payment_link_service.py"]
+    assert re.search(r"\b(?:10[.,]?000|1[.,]?000|500 productos)\b", "hasta 10.000 links activos")
+
+
+def test_the_payment_links_docs_never_promise_a_single_payment() -> None:
+    # Con max_payments en 1, el link se agota con el primer pago, pero te pueden pagar dos veces:
+    # una transferencia que ya salió se acredita aunque quien paga cancele y vuelva a pagar.
+    texts = _payment_links_docs()
+    for name, flat in texts.items():
+        for phrase in ("se paga una sola vez", "un solo pago", "nadie más lo puede pagar"):
+            assert phrase not in flat, (name, phrase)
+    for name in ("src/rayacash/_payment_link_service.py", "examples/links_de_pago.py"):
+        assert "se agota con el primer pago" in texts[name], name
+    # Los dos pagos de un link llegan con el mismo payment_link: lo que entrega el pedido recibe
+    # también el id del pago, para reembolsar el segundo.
+    (block,) = [block for block in BLOCKS if "fulfill_order_of_link(" in block]
+    assert block.startswith(
+        "# En tu endpoint de webhooks, después de verificar la firma (ver Webhooks).\n"
+    )
+    assert "# Si el pedido ya tiene otro pago, no lo entregues: reembolsá este.\n" in block
+    handle_event = texts["examples/links_de_pago.py"]
+    handle_event = handle_event[handle_event.index("def handle_event(") :]
+    assert "después de verificar la firma (ver examples/webhook_flask.py)" in handle_event
+    assert "Si el pedido ya tiene otro pago, no lo # entregues: reembolsá este." in handle_event
+
+
+def test_the_payment_links_docstrings_warn_as_the_readme(client: rayacash.RayaClient) -> None:
+    def doc(method: Callable[..., Any]) -> str:
+        return " ".join((inspect.getdoc(method) or "").split())
+
+    create = doc(client.payment_links.create)
+    for text in (
+        "La página es pública: cualquiera que tenga la URL ve el nombre, la descripción y el "
+        "precio, y los buscadores la pueden mostrar. No pongas datos personales de tu cliente.",
+        "La página del link es pública: no pongas datos personales de tu cliente en ``name`` ni en "
+        "``description``.",
+    ):
+        assert text in create, text
+    # LIMIT_EXCEEDED no llega solo al crear.
+    assert (
+        "como al crearlo, necesita tu negocio configurado, con su nombre comercial aprobado, y no "
+        "haber llegado al máximo de links activos, con los mismos errores"
+    ) in doc(client.payment_links.update)
+    assert (
+        "Si mandás una ``image_url`` y llegaste al máximo de imágenes del día, "
+        '``UnprocessableEntityError`` con ``code == "LIMIT_EXCEEDED"``, y no cambia nada.'
+    ) in doc(client.products.update)
+    # active no alcanza para decir que se puede pagar.
+    model = (ROOT / "src/rayacash/_payment_link.py").read_text(encoding="utf-8")
+    assert (
+        "``active`` (se puede pagar, salvo que esté ``sold_out`` o que tu negocio se quede sin "
+        "nombre comercial aprobado)"
+    ) in " ".join(re.sub(r"\n\s*#:", " ", model).split())
+
+
+def test_the_changelog_covers_payment_links(client: rayacash.RayaClient) -> None:
+    assert _changelog_1_8_0().startswith("## 1.8.0\n\nLinks de pago: ")
+    entry = " ".join(_changelog_1_8_0().split())
+    for text in (
+        "Todavía no están disponibles en el sandbox.",
+        'No se elimina: se archiva, con `status="archived"`.',
+        "Para un link por pedido: un ítem suelto con el total, `max_quantity=1` y "
+        "`max_payments=1`.",
+        "`delete` es `DELETE /v1/payment_links/:id` y devuelve el link `inactive`",
+        '`update(payment_link_id, status="active")` lo vuelve a activar, con la misma '
+        "`checkout_url`.",
+        "`list_payments` devuelve los `Payment` de siempre.",
+        "Los datos que pide `collect` los ves en Negocios › Links de pago: no llegan por la API ni "
+        "por los webhooks.",
+        '`None` no viaja (tampoco adentro de un ítem o de un objeto) y `""` sí. Al actualizar, '
+        '`""` borra `description` e `image_url` de un '
+        "producto y deja un link sin tope en `max_payments`.",
+        "`rayacash.Product.create/retrieve/list/modify(...)`",
+        "`rayacash.PaymentLink.create/retrieve/list/modify/delete/list_payments(...)`",
+        'los ítems se leen con `link["items"]`',
+        f'`Product` (`"product"`, {len(links.PRODUCT)} claves)',
+        f'`PaymentLink` (`"payment_link"`, {len(links.PAYMENT_LINK)} claves',
+        # DELETE en el núcleo.
+        'client.raw_request("delete", "/v1/…")',
+        "«Un DELETE no lleva body.»",
+        "«La API solo acepta GET, POST y DELETE.»",
+        "Se reintenta igual que un GET, porque repetirlo deja todo igual.",
+        "Un `body` en un GET de `client.raw_request(...)` también es `ValueError` («Un GET no "
+        "lleva body: mandá los filtros en params.»), sin mandar nada: hasta la 1.7.0 viajaba.",
+        # Los códigos.
+        "5 códigos nuevos (el catálogo pasa de 70 a 75)",
+        '`error.data["max"]`, cuánto es.',
+        # DedicatedAccount.expires_at.
+        "`DedicatedAccount` suma `expires_at` (`str | None`, justo después de `created_at`)",
+        f"Son {len(dedicated.ACCOUNT_ACTIVE)} claves.",
+        "`closed_by` suma `expired`",
+        "con vencimiento, después de `expires_at` pueden pasar a otra cuenta tuya, y una cuenta la "
+        "identifican su `cvu` y su `created_at`",
+        "`examples/links_de_pago.py`",
+        "Fuera de ese `body` en un GET, nada de lo que ya existía cambia",
+    ):
+        assert text in entry, text
+    # Cada método, con sus parámetros en el orden de la firma (sin options, como siempre).
+    for service, method, _ in PAYMENT_LINK_METHODS:
+        parameters = inspect.signature(getattr(getattr(client, service), method)).parameters
+        listed = ", ".join(
+            name if parameter.kind is not inspect.Parameter.KEYWORD_ONLY else f"{name}="
+            for name, parameter in parameters.items()
+            if name != "options"
+        )
+        (bullet,) = [
+            line
+            for line in _changelog_1_8_0().split("\n")
+            if line.startswith(f"- `client.{service}` (")
+        ]
+        assert f"`{method}({listed})`" in bullet, (service, method)
+    for code in (
+        *links.ERROR_MESSAGES,
+        "BUSINESS_NAME_REQUIRED",
+        "CONNECTED_ACCOUNT_NAME_REQUIRED",
+    ):
+        assert f"`{code}`" in entry, code
+    for limit in links.LIMIT_MESSAGES:
+        assert f'`"{limit}"`' in entry, limit
+
+
+def test_the_package_metadata_names_payment_links() -> None:
+    # La descripción y las palabras clave de PyPI, y el ejemplo entre los que mira mypy.
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    (description,) = re.findall(r'^description = "(.*)"$', pyproject, flags=re.MULTILINE)
+    assert "links de pago" in description
+    (keywords,) = re.findall(r"^keywords = \[(.*)\]$", pyproject, flags=re.MULTILINE)
+    assert '"links de pago"' in keywords
+    (files,) = re.findall(r"^files = \[(.*)\]$", pyproject, flags=re.MULTILINE)
+    assert '"examples/links_de_pago.py"' in files
